@@ -1,0 +1,220 @@
+# ============================================================
+# FaceAttend - Git 忽略文件配置
+# 人脸考勤系统专用
+# ============================================================
+
+# ==================== 编译产物 ====================
+# 整个 build 目录（可重新生成）
+build/
+
+# CMake 中间文件
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+Makefile
+*.cmake
+!CMakeLists.txt
+
+# 编译目标文件
+*.o
+*.obj
+*.exe
+*.out
+*.app
+*.dll
+*.so
+*.dylib
+*.a
+
+# Qt 特有产物
+moc_*.cpp
+*.moc
+qrc_*.cpp
+ui_*.h
+*.qmlc
+
+# ==================== 数据与隐私 ====================
+# ⚠️ 重要：以下包含个人隐私数据和运行时状态！
+
+# SQLite 数据库（包含所有考勤记录）
+attendance.db
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# 人脸识别模型（可从 attendance.db 重建）
+face_model.yml
+face_model.yml.info
+
+# 员工人脸照片（⚠️ 隐私数据！绝对不能上传）
+faces/
+!faces/.gitkeep
+
+# 拍照保存目录（临时文件）
+photos/
+!photos/.gitkeep
+
+# ==================== OpenCV 模型文件 ====================
+# Haar 级联分类器（较大，建议单独下载或用 git-lfs）
+# 如果文件较小（<1MB），可以上传；否则建议忽略
+# haarcascade_*.xml
+
+# ==================== 操作系统文件 ====================
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+*.lnk
+
+# Linux
+*~
+.directory
+*.swp
+*.swo
+*~
+.#*
+
+# ==================== IDE 和编辑器 ====================
+# Visual Studio Code
+.vscode/
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions recommendations.txt
+
+# Qt Creator
+*.user
+*.pro.user
+*.qbs.user
+*.qbs.user.*
+*.moc
+*.autosave
+
+# JetBrains (CLion, etc.)
+.idea/
+*.iml
+*.iws
+*.ipr
+out/
+
+# Vim/Emacs
+*.swp
+*.swo
+*~
+\#*\#
+.netrhist
+
+# Sublime Text
+*.tmlanguage.cache
+*.tmPreferences.cache
+*.stTheme.cache
+*.sublime-workspace
+*.sublime-project
+*.sublime-settings
+
+# ==================== 日志和调试 ====================
+# 运行时日志
+*.log
+logs/
+debug_log.txt
+system_diagnosis.txt
+
+# GDB 调试文件
+core
+core.*
+
+# Valgrind 输出
+valgrind-*.log
+callgrind.out.*
+
+# ==================== 打包和分发 ====================
+# 生成的压缩包（不应纳入版本控制）
+FaceAttend*.tar.gz
+FaceAttend*.zip
+FaceAttend*.rar
+backup_*.tar.gz
+
+# 安装包
+*.deb
+*.rpm
+*.AppImage
+
+# ==================== 依赖管理 ====================
+# 包管理器生成的文件
+package-lock.json
+yarn.lock
+Pipfile.lock
+
+# venv / virtualenv
+venv/
+.venv/
+env/
+ENV/
+python-venv/
+
+# Node.js (如果将来使用)
+node_modules/
+npm-debug.log
+yarn-error.log
+.yarn-integrity
+
+# ==================== 杂项 ====================
+# 临时文件
+tmp/
+temp/
+*.tmp
+*.temp
+*.bak
+*.backup
+*.cache
+*.pid
+*.seed
+*.pid.lock
+
+# 密钥和证书（安全考虑）
+*.pem
+*.key
+*.crt
+*.cert
+*.p12
+id_rsa_*
+id_dsa_*
+
+# 环境变量（可能包含敏感信息）
+.env
+.env.local
+.env.production
+*.local
+
+# ==================== 项目特定 ====================
+# 如果将来添加了这些文件：
+# 测试覆盖率报告
+coverage/
+htmlcov/
+.nox/
+.pytest_cache
+.coverage
+.hypothesis/
+
+# 文档生成
+docs/_build/
+site/
+
+# ==================== Git 自身 ====================
+# Git 配置文件（通常不提交到仓库）
+.gitattributes
+.gitmodules
+.gitkeep
+
+# 但保留 .gitignore 本身！
+# （这个文件本身应该被提交）
