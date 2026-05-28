@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.10)
-project(FaceAttend VERSION 1.0 LANGUAGES CXX)
+project(FaceAttend VERSION 1.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 14)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -90,3 +90,10 @@ if(UNIX AND NOT APPLE)
     target_compile_options(${PROJECT_NAME} PRIVATE -Wall -Wextra)
     install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION bin)
 endif()
+
+# 在构建目录中自动创建必要的子目录（faces 和 photos）
+add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/faces"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/photos"
+    COMMENT "Creating faces and photos directories in build folder"
+)

@@ -17,6 +17,8 @@
 #include <QLineEdit>
 #include <QDateTimeEdit>
 #include <QMessageBox>
+#include <QAction>
+#include <QActionGroup>
 
 #include "facedetector.h"
 #include "facerecognizer.h"
@@ -36,6 +38,12 @@ public:
     MainWindow(QWidget *parent = nullptr);
     ~MainWindow();
 
+    // 签到模式枚举
+    enum class CheckMode {
+        Manual,  // 手动模式：用户点击按钮确认
+        Auto     // 自动模式：检测到人脸后自动执行
+    };
+
 private slots:
     void openCamera();
     void closeCamera();
@@ -47,6 +55,10 @@ private slots:
     void onFaceDetected(int employeeId, double confidence);
     void autoCheckIn();
 
+    // 模式切换槽函数
+    void setManualMode();  // 切换到手动模式
+    void setAutoMode();    // 切换到自动模式
+
 private:
     Ui::MainWindow *ui;
     
@@ -56,9 +68,15 @@ private:
     QPushButton *closeCameraBtn;
     QPushButton *captureBtn;
     QPushButton *checkInBtn;
+    QPushButton *checkOutBtn;
     QLabel *statusLabel;
     QLabel *timeLabel;
+    QLabel *modeStatusLabel; // 模式状态显示标签
     QTableWidget *recentTable;
+    
+    // 菜单项（用于模式切换）
+    QAction *manualModeAction;
+    QAction *autoModeAction;
     
     // 核心组件
     cv::VideoCapture camera;
@@ -76,6 +94,7 @@ private:
     double lastConfidence = 0.0;
     QDateTime lastRecognizedTime;
     const int RECOGNITION_COOLDOWN_MS = 3000; // 识别冷却时间（3秒）
+    CheckMode currentCheckMode = CheckMode::Manual; // 默认手动模式
     
     // 初始化函数
     void setupUI();
@@ -91,6 +110,24 @@ private:
     void updateStatusMessage(const QString& message);
     void updateRecentRecords();
     void drawFaceInfo(cv::Mat& frame, const cv::Rect& faceRect, int label, double confidence);
+    void drawChineseTextOnImage(QImage& image);
+    
+    // 签到/签退槽函数
+    void checkOutAttendance();
+    void updateCheckButtonsState();
+
+    // 人脸显示信息结构（用于支持中文渲染）
+    struct FaceDisplayInfo {
+        cv::Rect faceRect;
+        std::string name;
+        double confidence;
+        bool isRecognized;
+    };
+    std::vector<FaceDisplayInfo> currentFaceInfos;
+
+    // 模式相关辅助函数
+    void initializeModeUI();      // 初始化模式相关UI
+    void updateModeDisplay();     // 更新模式显示
 };
 
 #endif // MAINWINDOW_H

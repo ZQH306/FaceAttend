@@ -4,6 +4,10 @@
 #include <QDebug>
 #include <QDir>
 #include <QHeaderView>
+#include <QPainter>
+#include <QFontMetrics>
+#include <QCoreApplication>
+#include <QtSql/QtSql>
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
@@ -30,6 +34,9 @@ MainWindow::MainWindow(QWidget *parent)
         timeLabel->setText(QDateTime::currentDateTime().toString("yyyy-MM-dd hh:mm:ss dddd"));
     });
     timeTimer->start(1000);
+    
+    // 初始化模式切换UI（必须在所有UI设置完成后调用）
+    initializeModeUI();
     
     updateStatusMessage("系统就绪 - 请打开摄像头开始使用");
 }
@@ -77,8 +84,12 @@ bool MainWindow::initializeSystem()
         return false;
     }
     
-    // 3. 加载或初始化人脸识别模型
-    QString modelPath = "face_model.yml";
+    // 3. 加载或初始化人脸识别模型（使用可执行文件所在目录）
+    QString appDir = QCoreApplication::applicationDirPath();
+    QString modelPath = appDir + "/face_model.yml";
+    
+    qDebug() << "[PATH] Model path set to:" << modelPath;
+    
     if (QFile::exists(modelPath)) {
         if (!faceRecognizer.loadModel(modelPath.toStdString())) {
             qWarning() << "Could not load existing model, starting fresh";
@@ -88,6 +99,7 @@ bool MainWindow::initializeSystem()
     }
     
     qDebug() << "System initialized successfully";
+    
     return true;
 }
 
@@ -166,11 +178,44 @@ void MainWindow::setupMenuBar()
     QMenu *viewMenu = menuBar()->addMenu("视图(&V)");
     viewMenu->addAction("考勤记录(&A)", this, &MainWindow::showAttendanceWidget, Qt::CTRL + Qt::Key_A);
 
+    // 模式切换菜单
+    QMenu *modeMenu = menuBar()->addMenu("签到模式(&M)");
+    
+    manualModeAction = modeMenu->addAction("🔘 手动模式", this, &MainWindow::setManualMode);
+    manualModeAction->setCheckable(true);
+    manualModeAction->setChecked(true); // 默认选中手动模式
+    
+    autoModeAction = modeMenu->addAction("⚡ 自动模式", this, &MainWindow::setAutoMode);
+    autoModeAction->setCheckable(true);
+    
+    // 使用QActionGroup实现互斥选择
+    QActionGroup *modeGroup = new QActionGroup(this);
+    modeGroup->addAction(manualModeAction);
+    modeGroup->addAction(autoModeAction);
+    
+    modeMenu->addSeparator();
+    modeMenu->addAction("ℹ️ 模式说明", [this]() {
+        QMessageBox::information(this, "模式说明",
+            "<h3>签到模式说明</h3>"
+            "<p><b>🔘 手动模式（推荐）</b></p>"
+            "<ul>"
+            "<li>检测到人脸后，需要手动点击按钮确认</li>"
+            "<li>避免误操作，适合正式考勤场景</li>"
+            "<li>默认模式</li>"
+            "</ul>"
+            "<p><b>⚡ 自动模式</b></p>"
+            "<ul>"
+            "<li>检测到人脸后3秒自动执行签到/签退</li>"
+            "<li>适合快速通行场景</li>"
+            "<li>⚠️ 注意：可能导致误操作</li>"
+            "</ul>");
+    });
+
     // 帮助菜单
     QMenu *helpMenu = menuBar()->addMenu("帮助(&H)");
     helpMenu->addAction("关于(&About)", [this]() {
         QMessageBox::about(this, "关于",
-            "<h2>人脸考勤系统 v1.0</h2>"
+            "<h2>人脸考勤系统 v1.1</h2>"
             "<p>基于 Qt + OpenCV 开发</p>"
             "<p>功能：</p>"
             "<ul>"
@@ -249,6 +294,29 @@ void MainWindow::setupCentralWidget()
     checkInBtn->setEnabled(false);
     controlLayout->addWidget(checkInBtn);
 
+    // 签退打卡按钮
+    checkOutBtn = new QPushButton("🚪 签退下班", this);
+    checkOutBtn->setObjectName("checkOutBtn");
+    checkOutBtn->setStyleSheet(
+        "QPushButton#checkOutBtn {"
+        "   background-color: #e74c3c;"
+        "   color: white;"
+        "   border: none;"
+        "   padding: 10px 20px;"
+        "   border-radius: 5px;"
+        "   font-weight: bold;"
+        "   font-size: 14px;"
+        "}"
+        "QPushButton#checkOutBtn:hover {"
+        "   background-color: #c0392b;"
+        "}"
+        "QPushButton#checkOutBtn:disabled {"
+        "   background-color: #bdc3c7;"
+        "}"
+    );
+    checkOutBtn->setEnabled(false);
+    controlLayout->addWidget(checkOutBtn);
+
     leftLayout->addLayout(controlLayout);
 
     mainLayout->addLayout(leftLayout, 7);
@@ -304,6 +372,7 @@ void MainWindow::setupConnections()
     connect(closeCameraBtn, &QPushButton::clicked, this, &MainWindow::closeCamera);
     connect(captureBtn, &QPushButton::clicked, this, &MainWindow::captureFrame);
     connect(checkInBtn, &QPushButton::clicked, this, &MainWindow::checkInAttendance);
+    connect(checkOutBtn, &QPushButton::clicked, this, &MainWindow::checkOutAttendance); // 签退按钮连接
 
     // 视频帧更新定时器
     frameTimer = new QTimer(this);
@@ -388,12 +457,15 @@ void MainWindow::captureFrame()
         return;
     }
 
-    // 生成文件名
+    // 生成文件名（使用可执行文件所在目录作为基准）
+    QString appDir = QCoreApplication::applicationDirPath();
+    QString photosDir = appDir + "/photos";
+    QDir().mkpath(photosDir);
+    
     QString timestamp = QDateTime::currentDateTime().toString("yyyyMMdd_hhmmss");
-    QString filename = QString("photos/capture_%1.jpg").arg(timestamp);
+    QString filename = QString("%1/capture_%2.jpg").arg(photosDir).arg(timestamp);
 
-    // 确保目录存在
-    QDir().mkpath("photos");
+    qDebug() << "[PATH] Capturing photo to:" << filename;
 
     bool success = imwrite(filename.toStdString(), frame);
     if (success) {
@@ -417,11 +489,18 @@ void MainWindow::updateFrame()
         return;
     }
 
+    // 清空上一帧的人脸信息
+    currentFaceInfos.clear();
+
     // 处理帧（人脸检测和识别）
     cv::Mat processedFrame = processFrame(frame);
 
     // 转换为 QImage 并显示
     QImage image = cvMatToQImage(processedFrame);
+    
+    // 在QImage上绘制中文文字（解决OpenCV putText不支持中文的问题）
+    drawChineseTextOnImage(image);
+    
     videoLabel->setPixmap(QPixmap::fromImage(image));
 }
 
@@ -461,44 +540,92 @@ cv::Mat MainWindow::processFrame(const cv::Mat& frame)
 
 void MainWindow::drawFaceInfo(cv::Mat& frame, const cv::Rect& faceRect, int label, double confidence)
 {
-    // 绘制人脸矩形框
-    rectangle(frame, faceRect, cv::Scalar(52, 152, 219), 2);
-
     // 获取员工信息
     EmployeeInfo info = faceRecognizer.getEmployeeInfo(label);
 
-    std::string nameText;
+    // 绘制人脸矩形框
     cv::Scalar boxColor;
+    bool isRecognized = (label >= 0 && info.id >= 0);
 
-    if (label >= 0 && info.id >= 0) {
-        // 已识别的员工
-        nameText = info.name + " (" + std::to_string((int)(100-confidence)) + "%)";
+    if (isRecognized) {
         boxColor = cv::Scalar(39, 174, 96); // 绿色：识别成功
-        
         currentEmployeeId = label;
         lastConfidence = confidence;
-    } else {
-        // 未识别或陌生人
-        nameText = "未识别";
-        boxColor = cv::Scalar(231, 76, 60); // 红色：未识别
+
+        // 存储人脸信息用于后续中文渲染
+        FaceDisplayInfo displayInfo;
+        displayInfo.faceRect = faceRect;
+        displayInfo.name = info.name + " (" + std::to_string((int)(100-confidence)) + "%)";
+        displayInfo.confidence = confidence;
+        displayInfo.isRecognized = true;
+        currentFaceInfos.push_back(displayInfo);
         
+        // 更新签到/签退按钮状态
+        updateCheckButtonsState();
+    } else {
+        boxColor = cv::Scalar(231, 76, 60); // 红色：未识别
+
         currentEmployeeId = -1;
         lastConfidence = -1.0;
+
+        // 存储未识别信息
+        FaceDisplayInfo displayInfo;
+        displayInfo.faceRect = faceRect;
+        displayInfo.name = "未识别";
+        displayInfo.confidence = -1.0;
+        displayInfo.isRecognized = false;
+        currentFaceInfos.push_back(displayInfo);
+        
+        // 未识别到有效人脸时禁用按钮
+        checkInBtn->setEnabled(false);
+        checkOutBtn->setEnabled(false);
     }
 
-    // 绘制标签背景
-    int baseline = 0;
-    cv::Size textSize = cv::getTextSize(nameText, cv::FONT_HERSHEY_SIMPLEX, 0.7, 2, &baseline);
-    
-    cv::Point textOrigin(faceRect.x, faceRect.y - 10);
-    if (textOrigin.y < 0) textOrigin.y = faceRect.y + faceRect.height + textSize.height + 10;
+    // 只绘制矩形框（不绘制文字，文字将在QImage上用Qt渲染）
+    rectangle(frame, faceRect, boxColor, 2);
+}
 
-    rectangle(frame, 
-              cv::Point(textOrigin.x - 2, textOrigin.y - textSize.height - 5),
-              cv::Point(textOrigin.x + textSize.width + 2, textOrigin.y + baseline + 5),
-              boxColor, -1);
+void MainWindow::drawChineseTextOnImage(QImage& image)
+{
+    if (currentFaceInfos.empty()) return;
 
-    putText(frame, nameText, textOrigin, cv::FONT_HERSHEY_SIMPLEX, 0.7, cv::Scalar(255, 255, 255), 2);
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing);
+
+    for (const auto& faceInfo : currentFaceInfos) {
+        QFont font("Microsoft YaHei", 14, QFont::Bold);
+        painter.setFont(font);
+
+        QString text = QString::fromStdString(faceInfo.name);
+
+        QFontMetrics fm(font);
+        QRect textRect = fm.boundingRect(text);
+        
+        int textX = faceInfo.faceRect.x;
+        int textY = faceInfo.faceRect.y - 10;
+        
+        if (textY - textRect.height() < 0) {
+            textY = faceInfo.faceRect.y + faceInfo.faceRect.height + textRect.height() + 5;
+        }
+
+        QColor bgColor, textColor;
+        if (faceInfo.isRecognized) {
+            bgColor = QColor(39, 174, 96);
+            textColor = QColor(255, 255, 255);
+        } else {
+            bgColor = QColor(231, 76, 60);
+            textColor = QColor(255, 255, 255);
+        }
+
+        QRect bgRect(textX - 2, textY - textRect.height() - 5,
+                     textRect.width() + 4, textRect.height() + 10);
+        painter.fillRect(bgRect, bgColor);
+
+        painter.setPen(textColor);
+        painter.drawText(bgRect, Qt::AlignCenter, text);
+    }
+
+    painter.end();
 }
 
 QImage MainWindow::cvMatToQImage(const cv::Mat& mat)
@@ -560,8 +687,13 @@ void MainWindow::onFaceDetected(int employeeId, double confidence)
 
     lastRecognizedTime = QDateTime::currentDateTime();
 
-    // 延迟自动打卡（给用户反应时间）
-    autoCheckInTimer->start(1500); // 1.5秒后自动打卡
+    // 根据当前模式决定是否自动触发
+    if (currentCheckMode == CheckMode::Auto) {
+        // 自动模式：3秒后自动执行签到/签退
+        autoCheckInTimer->start(3000); // 3秒后自动打卡
+        qDebug() << "[AUTO-MODE] Will auto check-in/out in 3 seconds...";
+    }
+    // 手动模式：不启动定时器，等待用户点击按钮
 }
 
 void MainWindow::autoCheckIn()
@@ -598,8 +730,8 @@ void MainWindow::checkInAttendance()
          .arg(QString::fromStdString(info.department))
          .arg(QDateTime::currentDateTime().toString("yyyy-MM-dd hh:mm:ss"));
 
-        QMessageBox::information(this, "打卡成功", message);
-        updateStatusMessage(QString("%1 打卡成功！").arg(QString::fromStdString(info.name)));
+        QMessageBox::information(this, "签到成功", message);
+        updateStatusMessage(QString("%1 签到成功！").arg(QString::fromStdString(info.name)));
         
         // 更新最近记录表格
         updateRecentRecords();
@@ -607,10 +739,215 @@ void MainWindow::checkInAttendance()
         // 重置识别状态，避免重复打卡
         currentEmployeeId = -1;
         lastRecognizedTime = QDateTime::currentDateTime().addSecs(-RECOGNITION_COOLDOWN_MS/1000-10);
+        
+        // 更新按钮状态：签到后禁用签到按钮，启用签退按钮
+        updateCheckButtonsState();
     } else {
         EmployeeInfo empInfo = faceRecognizer.getEmployeeInfo(currentEmployeeId);
-        QMessageBox::warning(this, "打卡失败", 
-            QString("%1 今天已经打过卡了！\n\n每人每天只能打一次卡。").arg(QString::fromStdString(empInfo.name)));
+        QMessageBox::warning(this, "签到失败", 
+            QString("%1 今天已经打过卡了！\n\n每人每天只能签到一次。").arg(QString::fromStdString(empInfo.name)));
+    }
+}
+
+void MainWindow::checkOutAttendance()
+{
+    if (currentEmployeeId < 0) {
+        QMessageBox::warning(this, "警告", "未检测到有效的人脸信息！\n\n请确保人脸在摄像头范围内并正对镜头。");
+        return;
+    }
+
+    EmployeeInfo info = faceRecognizer.getEmployeeInfo(currentEmployeeId);
+    
+    // 执行签退操作
+    bool success = DatabaseManager::instance().checkOut(currentEmployeeId);
+    
+    if (success) {
+        // 显示成功消息
+        QString message = QString(
+            "🚪 签退成功！\n\n"
+            "姓名：%1\n"
+            "工号：%2\n"
+            "部门：%3\n"
+            "签退时间：%4\n\n"
+            "辛苦了，祝您回家愉快！"
+        ).arg(QString::fromStdString(info.name))
+         .arg(currentEmployeeId)
+         .arg(QString::fromStdString(info.department))
+         .arg(QDateTime::currentDateTime().toString("yyyy-MM-dd hh:mm:ss"));
+
+        QMessageBox::information(this, "签退成功", message);
+        updateStatusMessage(QString("%1 签退成功！下班愉快！").arg(QString::fromStdString(info.name)));
+        
+        // 更新最近记录表格
+        updateRecentRecords();
+        
+        // 重置识别状态
+        currentEmployeeId = -1;
+        lastRecognizedTime = QDateTime::currentDateTime().addSecs(-RECOGNITION_COOLDOWN_MS/1000-10);
+        
+        // 更新按钮状态：签退后两个按钮都禁用（今天已完成）
+        updateCheckButtonsState();
+    } else {
+        EmployeeInfo empInfo = faceRecognizer.getEmployeeInfo(currentEmployeeId);
+        QMessageBox::warning(this, "签退失败", 
+            QString("%1 签退失败！\n\n可能原因：\n• 今天还没有签到记录\n• 今天已经签退过了").arg(QString::fromStdString(empInfo.name)));
+    }
+}
+
+void MainWindow::updateCheckButtonsState()
+{
+    // 查询当前员工今天的签到/签退状态
+    if (currentEmployeeId < 0) {
+        checkInBtn->setEnabled(false);
+        checkOutBtn->setEnabled(false);
+        return;
+    }
+
+    // 使用简化的判断逻辑：只检查是否有今天的签到记录
+    auto records = DatabaseManager::instance().getAttendanceByDate(QDate::currentDate());
+    bool hasCheckedInToday = false;
+
+    for (const auto& record : records) {
+        if (record.employeeId == currentEmployeeId) {
+            hasCheckedInToday = true;
+            break; // 找到该员工今天的记录就停止
+        }
+    }
+
+    // 根据状态启用/禁用按钮
+    if (!hasCheckedInToday) {
+        // 还没签到 → 只能签到
+        checkInBtn->setEnabled(true);
+        checkOutBtn->setEnabled(false);
+        checkInBtn->setText("✅ 签到打卡");
+        checkOutBtn->setText("🚪 签退下班（需先签到）");
+    } else {
+        // 已签到 → 允许签退（checkOut函数内部会判断是否重复）
+        checkInBtn->setEnabled(false);
+        checkOutBtn->setEnabled(true);
+        checkInBtn->setText("✅ 已签到");
+        checkOutBtn->setText("🚪 签退下班");
+        
+        // 注意：实际的签退重复检测由 DatabaseManager::checkOut() 负责
+        // 如果用户点击签退时已经签退过，checkOut() 会返回 false 并显示提示
+    }
+}
+
+// ==================== 模式切换功能实现 ====================
+
+void MainWindow::setManualMode()
+{
+    currentCheckMode = CheckMode::Manual;
+    
+    // 更新菜单选中状态
+    manualModeAction->setChecked(true);
+    
+    // 更新模式显示
+    updateModeDisplay();
+    
+    // 更新状态消息
+    updateStatusMessage("已切换到【手动模式】 - 请手动点击按钮完成签到/签退");
+    
+    qDebug() << "[MODE] Switched to MANUAL mode";
+}
+
+void MainWindow::setAutoMode()
+{
+    // 显示警告确认对话框
+    QMessageBox::StandardButton reply = QMessageBox::question(
+        this, 
+        "模式切换确认",
+        "确定要切换到【自动模式】吗？\n\n"
+        "⚠️ 警告：\n"
+        "• 检测到人脸后将在3秒内自动执行签到/签退\n"
+        "• 可能会导致误操作（如路人经过被误签到）\n"
+        "• 建议仅在受控环境中使用此模式\n\n"
+        "是否确认切换？",
+        QMessageBox::Yes | QMessageBox::No,
+        QMessageBox::No
+    );
+    
+    if (reply == QMessageBox::No) {
+        // 用户取消，保持手动模式
+        manualModeAction->setChecked(true);
+        return;
+    }
+    
+    currentCheckMode = CheckMode::Auto;
+    
+    // 更新菜单选中状态
+    autoModeAction->setChecked(true);
+    
+    // 更新模式显示
+    updateModeDisplay();
+    
+    // 更新状态消息
+    updateStatusMessage("已切换到【自动模式】 - 检测到人脸后3秒自动执行");
+    
+    qDebug() << "[MODE] Switched to AUTO mode (3s delay)";
+}
+
+void MainWindow::initializeModeUI()
+{
+    // 创建模式状态标签（在状态栏中显示）
+    modeStatusLabel = new QLabel(this);
+    modeStatusLabel->setMinimumWidth(150);
+    modeStatusLabel->setAlignment(Qt::AlignCenter);
+    modeStatusLabel->setStyleSheet(
+        "QLabel {"
+        "   background-color: #27ae60;"
+        "   color: white;"
+        "   padding: 4px 12px;"
+        "   border-radius: 4px;"
+        "   font-weight: bold;"
+        "   font-size: 11px;"
+        "}"
+    );
+    
+    // 将标签添加到状态栏
+    statusBar()->addPermanentWidget(modeStatusLabel);
+    
+    // 初始化显示为手动模式
+    updateModeDisplay();
+}
+
+void MainWindow::updateModeDisplay()
+{
+    if (!modeStatusLabel) return;
+    
+    if (currentCheckMode == CheckMode::Manual) {
+        modeStatusLabel->setText("🔘 手动模式");
+        modeStatusLabel->setStyleSheet(
+            "QLabel {"
+            "   background-color: #27ae60;"  // 绿色
+            "   color: white;"
+            "   padding: 4px 12px;"
+            "   border-radius: 4px;"
+            "   font-weight: bold;"
+            "   font-size: 11px;"
+            "}"
+        );
+        
+        // 更新按钮文字提示
+        if (checkInBtn) checkInBtn->setToolTip("点击按钮手动签到");
+        if (checkOutBtn) checkOutBtn->setToolTip("点击按钮手动签退");
+        
+    } else {
+        modeStatusLabel->setText("⚡ 自动模式");
+        modeStatusLabel->setStyleSheet(
+            "QLabel {"
+            "   background-color: #e74c3c;"  // 红色
+            "   color: white;"
+            "   padding: 4px 12px;"
+            "   border-radius: 4px;"
+            "   font-weight: bold;"
+            "   font-size: 11px;"
+            "}"
+        );
+        
+        // 更新按钮文字提示
+        if (checkInBtn) checkInBtn->setToolTip("检测到人脸后3秒自动签到");
+        if (checkOutBtn) checkOutBtn->setToolTip("检测到人脸后3秒自动签退");
     }
 }
 
@@ -628,7 +965,10 @@ void MainWindow::showAttendanceWidget()
 {
     AttendanceWidget *widget = new AttendanceWidget(this);
     widget->setAttribute(Qt::WA_DeleteOnClose);
+    widget->setWindowFlags(Qt::Window); // 确保是独立窗口
     widget->show();
+    widget->raise(); // 提升到最前面
+    widget->activateWindow(); // 激活窗口
 }
 
 void MainWindow::updateStatusMessage(const QString& message)

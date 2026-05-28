@@ -1,6 +1,7 @@
 #include "databasemanager.h"
 #include <QDebug>
 #include <QDir>
+#include <QCoreApplication>
 
 DatabaseManager& DatabaseManager::instance()
 {
@@ -21,6 +22,12 @@ DatabaseManager::~DatabaseManager()
 
 bool DatabaseManager::initialize()
 {
+    // 使用可执行文件所在目录作为数据库存储位置
+    QString appDir = QCoreApplication::applicationDirPath();
+    dbPath = appDir + "/attendance.db";
+    
+    qDebug() << "[PATH] Database path set to:" << dbPath;
+
     if (QSqlDatabase::contains("attendance_conn")) {
         db = QSqlDatabase::database("attendance_conn");
     } else {
@@ -173,6 +180,12 @@ EmployeeRecord DatabaseManager::getEmployeeById(int employeeId)
     query.prepare("SELECT * FROM employees WHERE id = ?");
     query.addBindValue(employeeId);
 
+    // [FIX] 执行查询（之前缺少这行导致查询从未执行）
+    if (!query.exec()) {
+        qDebug() << "[ERROR] getEmployeeById exec failed:" << query.lastError().text();
+        return EmployeeRecord{-1, "", "", "", QDateTime()};
+    }
+
     if (query.next()) {
         EmployeeRecord record;
         record.id = query.value(0).toInt();
@@ -199,10 +212,10 @@ int DatabaseManager::getEmployeeCount()
 
 bool DatabaseManager::checkIn(int employeeId, const QString& note)
 {
-    // 先获取员工姓名
+    // 获取员工信息
     EmployeeRecord emp = getEmployeeById(employeeId);
     if (emp.id == -1) {
-        qDebug() << "Error: Employee not found with ID:" << employeeId;
+        qDebug() << "[CHECK-IN] ERROR: Employee" << employeeId << "not found";
         return false;
     }
 
@@ -210,20 +223,32 @@ bool DatabaseManager::checkIn(int employeeId, const QString& note)
     QSqlQuery checkQuery(db);
     checkQuery.prepare("SELECT COUNT(*) FROM attendance_records WHERE employee_id = ? AND DATE(check_in_time) = DATE('now')");
     checkQuery.addBindValue(employeeId);
-    
-    if (checkQuery.next() && checkQuery.value(0).toInt() > 0) {
-        qDebug() << "Warning: Employee already checked in today:" << emp.name;
+
+    if (!checkQuery.exec()) {
+        qWarning() << "[CHECK-IN] Query failed:" << checkQuery.lastError().text();
         return false;
     }
 
-    // 判断是否迟到（假设9:00为上班时间）
-    QTime currentTime = QTime::currentTime();
-    QTime workStartTime(9, 0, 0);
-    QString status = "正常";
-    if (currentTime > workStartTime) {
-        status = "迟到";
+    if (checkQuery.next() && checkQuery.value(0).toInt() > 0) {
+        qDebug() << "[CHECK-IN] BLOCKED: Employee" << emp.name << "already checked in today";
+        
+        // 检查是否已签退（如果未签退则提示用户签退）
+        QSqlQuery checkoutCheck(db);
+        checkoutCheck.prepare("SELECT check_out_time FROM attendance_records WHERE employee_id = ? AND DATE(check_in_time) = DATE('now') ORDER BY check_in_time DESC LIMIT 1");
+        checkoutCheck.addBindValue(employeeId);
+        
+        if (checkoutCheck.exec() && checkoutCheck.next() && checkoutCheck.value(0).isNull()) {
+            qDebug() << "[CHECK-IN] INFO: User should check OUT, not IN";
+        }
+        
+        return false;
     }
 
+    // 判断是否迟到
+    QTime currentTime = QTime::currentTime();
+    QString status = (currentTime > QTime(9, 0, 0)) ? "迟到" : "正常";
+
+    // 插入签到记录
     QSqlQuery query(db);
     query.prepare("INSERT INTO attendance_records (employee_id, employee_name, check_in_time, status, note) VALUES (?, ?, ?, ?, ?)");
     query.addBindValue(employeeId);
@@ -233,11 +258,11 @@ bool DatabaseManager::checkIn(int employeeId, const QString& note)
     query.addBindValue(note);
 
     if (!query.exec()) {
-        qDebug() << "Error checking in:" << query.lastError().text();
+        qWarning() << "[CHECK-IN] Insert failed:" << query.lastError().text();
         return false;
     }
 
-    qDebug() << "Check-in successful for:" << emp.name << "- Status:" << status;
+    qDebug() << "[CHECK-IN] SUCCESS:" << emp.name << "- Status:" << status;
     return true;
 }
 
@@ -245,15 +270,23 @@ bool DatabaseManager::checkOut(int employeeId, const QString& note)
 {
     // 查找今天的签到记录
     QSqlQuery query(db);
-    query.prepare("SELECT id FROM attendance_records WHERE employee_id = ? AND DATE(check_in_time) = DATE('now') ORDER BY check_in_time DESC LIMIT 1");
+    query.prepare("SELECT id, check_out_time FROM attendance_records WHERE employee_id = ? AND DATE(check_in_time) = DATE('now') ORDER BY check_in_time DESC LIMIT 1");
     query.addBindValue(employeeId);
 
-    if (!query.next()) {
-        qDebug() << "Error: No check-in record found for today";
+    // [FIX] 执行查询
+    if (!query.exec() || !query.next()) {
+        qDebug() << "Error: No check-in record found for today or query failed";
         return false;
     }
 
     int recordId = query.value(0).toInt();
+    QVariant existingCheckout = query.value(1);
+    
+    // 如果已经签退过，不允许再次签退
+    if (!existingCheckout.isNull()) {
+        qDebug() << "Warning: Already checked out today";
+        return false;
+    }
 
     // 判断是否早退（假设18:00为下班时间）
     QTime currentTime = QTime::currentTime();
@@ -288,6 +321,12 @@ std::vector<AttendanceRecord> DatabaseManager::getAttendanceByDate(const QDate& 
     if (date.isValid()) {
         query.prepare("SELECT * FROM attendance_records WHERE DATE(check_in_time) = ? ORDER BY check_in_time");
         query.addBindValue(date.toString("yyyy-MM-dd"));
+        
+        // [FIX] 执行prepare后的查询
+        if (!query.exec()) {
+            qDebug() << "Error in getAttendanceByDate:" << query.lastError().text();
+            return records;
+        }
     } else {
         query.exec("SELECT * FROM attendance_records WHERE DATE(check_in_time) = DATE('now') ORDER BY check_in_time");
     }
@@ -316,9 +355,21 @@ std::vector<AttendanceRecord> DatabaseManager::getAttendanceByEmployee(int emplo
         query.addBindValue(employeeId);
         query.addBindValue(startDate.toString("yyyy-MM-dd"));
         query.addBindValue(endDate.toString("yyyy-MM-dd"));
+        
+        // [FIX]
+        if (!query.exec()) {
+            qDebug() << "Error in getAttendanceByEmployee:" << query.lastError().text();
+            return records;
+        }
     } else {
         query.prepare("SELECT * FROM attendance_records WHERE employee_id = ? ORDER BY check_in_time DESC LIMIT 30");
         query.addBindValue(employeeId);
+        
+        // [FIX]
+        if (!query.exec()) {
+            qDebug() << "Error in getAttendanceByEmployee:" << query.lastError().text();
+            return records;
+        }
     }
 
     while (query.next()) {
@@ -343,6 +394,12 @@ std::vector<AttendanceRecord> DatabaseManager::getAttendanceByDateRange(const QD
     query.prepare("SELECT * FROM attendance_records WHERE DATE(check_in_time) BETWEEN ? AND ? ORDER BY check_in_time");
     query.addBindValue(startDate.toString("yyyy-MM-dd"));
     query.addBindValue(endDate.toString("yyyy-MM-dd"));
+
+    // [FIX]
+    if (!query.exec()) {
+        qDebug() << "Error in getAttendanceByDateRange:" << query.lastError().text();
+        return records;
+    }
 
     while (query.next()) {
         AttendanceRecord record;
@@ -380,10 +437,12 @@ std::pair<int, int> DatabaseManager::getMonthlyStats(int year, int month)
     query.addBindValue(QString::number(year));
     query.addBindValue(QString("%1").arg(month, 2, 10, QChar('0')));
 
-    if (query.next()) {
-        return {query.value(0).toInt(), query.value(1).toInt()};
+    // [FIX]
+    if (!query.exec() || !query.next()) {
+        return {0, 0};
     }
-    return {0, 0};
+    
+    return {query.value(0).toInt(), query.value(1).toInt()};
 }
 
 double DatabaseManager::getAttendanceRate(int employeeId, const QDate& startDate, const QDate& endDate)
@@ -424,6 +483,12 @@ QMap<QString, int> DatabaseManager::getDepartmentStats(const QDate& date)
             GROUP BY e.department
         )");
         query.addBindValue(date.toString("yyyy-MM-dd"));
+        
+        // [FIX]
+        if (!query.exec()) {
+            qDebug() << "Error in getDepartmentStats:" << query.lastError().text();
+            return stats;
+        }
     } else {
         query.exec(R"(
             SELECT e.department, COUNT(a.employee_id)

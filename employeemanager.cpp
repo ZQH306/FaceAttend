@@ -6,6 +6,7 @@
 #include <QDateTime>
 #include <QHeaderView>
 #include <QMessageBox>
+#include <QCoreApplication>
 
 EmployeeManager::EmployeeManager(QWidget *parent, FaceDetector *detector, FaceRecognizer *recognizer)
     : QDialog(parent)
@@ -299,10 +300,15 @@ void EmployeeManager::registerEmployee()
     QString name = nameEdit->text().trimmed();
     QString department = departmentCombo->currentText().trimmed();
 
-    // 保存人脸图片到文件
-    QDir().mkpath("faces"); // 确保目录存在
+    // 保存人脸图片到文件（使用可执行文件所在目录作为基准）
+    QString appDir = QCoreApplication::applicationDirPath();
+    QString facesDir = appDir + "/faces";
+    QDir().mkpath(facesDir); // 确保目录存在
+    
     QString timestamp = QDateTime::currentDateTime().toString("yyyyMMdd_hhmmss");
-    QString faceImagePath = QString("faces/%1_%2.jpg").arg(name).arg(timestamp);
+    QString faceImagePath = QString("%1/%2_%3.jpg").arg(facesDir).arg(name).arg(timestamp);
+    
+    qDebug() << "[PATH] Saving face image to:" << faceImagePath;
     
     bool saveSuccess = imwrite(faceImagePath.toStdString(), capturedImage);
     if (!saveSuccess) {
@@ -339,7 +345,12 @@ void EmployeeManager::registerEmployee()
 
     if (!trainingImages.empty()) {
         bool trainSuccess = faceRecognizer->trainModel(trainingImages, trainingLabels);
-        bool modelSaveSuccess = faceRecognizer->saveModel("face_model.yml");
+        
+        // 使用可执行文件所在目录保存模型
+        QString modelSavePath = QCoreApplication::applicationDirPath() + "/face_model.yml";
+        bool modelSaveSuccess = faceRecognizer->saveModel(modelSavePath.toStdString());
+        
+        qDebug() << "[PATH] Saving model to:" << modelSavePath;
 
         if (trainSuccess && modelSaveSuccess) {
             qDebug() << "Model retrained successfully with" << trainingImages.size() << "samples";
@@ -418,7 +429,8 @@ void EmployeeManager::deleteSelectedEmployee()
                     faceRecognizer->addEmployee(emp.id, emp.name.toStdString(), emp.department.toStdString());
                 }
                 faceRecognizer->trainModel(trainingImages, trainingLabels);
-                faceRecognizer->saveModel("face_model.yml");
+                QString delModelPath = QCoreApplication::applicationDirPath() + "/face_model.yml";
+                faceRecognizer->saveModel(delModelPath.toStdString());
             } else {
                 faceRecognizer->clearEmployees();
                 // 如果没有员工了，可以删除模型文件或保留空模型
