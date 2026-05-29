@@ -93,8 +93,15 @@ private:
     int currentEmployeeId = -1;
     double lastConfidence = 0.0;
     QDateTime lastRecognizedTime;
-    const int RECOGNITION_COOLDOWN_MS = 3000; // 识别冷却时间（3秒）
-    CheckMode currentCheckMode = CheckMode::Manual; // 默认手动模式
+    const int RECOGNITION_COOLDOWN_MS = 3000;
+    CheckMode currentCheckMode = CheckMode::Manual;
+    
+    // 识别稳定性机制：防止快速切换导致按钮闪烁
+    int unrecognizedFrameCount = 0;
+    const int UNRECOGNIZED_THRESHOLD = 10;
+    
+    // 识别模式显示文本（YuNet+SFace 引擎信息）
+    QString recognitionModeText;
     
     // 初始化函数
     void setupUI();

@@ -50,11 +50,16 @@ find_package(Qt5 REQUIRED COMPONENTS
     Sql
 )
 
-# 查找 OpenCV (Ubuntu 20.04)
-find_package(OpenCV REQUIRED)
+# 查找 OpenCV (需要 4.5.4+ 以支持 FaceDetectorYN 和 FaceRecognizerSF)
+find_package(OpenCV 4.5.4 REQUIRED)
 
 message(STATUS "Qt5 version: ${Qt5_VERSION}")
 message(STATUS "OpenCV version: ${OpenCV_VERSION}")
+
+# 验证 OpenCV 版本支持 YuNet/SFace
+if(OpenCV_VERSION VERSION_LESS "4.5.4")
+    message(FATAL_ERROR "OpenCV 4.5.4+ required for YuNet and SFace support! Found: ${OpenCV_VERSION}")
+endif()
 
 # 添加源文件
 set(SOURCES
@@ -66,6 +71,8 @@ set(SOURCES
     facedetector.h
     facerecognizer.cpp
     facerecognizer.h
+    dnn_recognizer.cpp
+    dnn_recognizer.h
     databasemanager.cpp
     databasemanager.h
     employeemanager.cpp
@@ -91,9 +98,7 @@ if(UNIX AND NOT APPLE)
     install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION bin)
 endif()
 
-# 在构建目录中自动创建必要的子目录（faces 和 photos）
-add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/faces"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/photos"
-    COMMENT "Creating faces and photos directories in build folder"
+add_custom_command(TARGET ${PROJECT_NAME} PRE_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_SOURCE_DIR}/models"
+    COMMENT "Ensuring models directory exists in project root"
 )

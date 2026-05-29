@@ -6,7 +6,7 @@
 # ============================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DB_FILE="$SCRIPT_DIR/build/attendance.db"
+DB_FILE="$SCRIPT_DIR/attendance.db"
 
 # 颜色定义
 RED='\033[0;31m'

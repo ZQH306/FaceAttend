@@ -22,9 +22,15 @@ DatabaseManager::~DatabaseManager()
 
 bool DatabaseManager::initialize()
 {
-    // 使用可执行文件所在目录作为数据库存储位置
-    QString appDir = QCoreApplication::applicationDirPath();
-    dbPath = appDir + "/attendance.db";
+    QDir dir(QCoreApplication::applicationDirPath());
+    while (!dir.isRoot()) {
+        if (dir.exists("models")) {
+            break;
+        }
+        dir.cdUp();
+    }
+    QString projectRoot = dir.absolutePath();
+    dbPath = projectRoot + "/attendance.db";
     
     qDebug() << "[PATH] Database path set to:" << dbPath;
 
@@ -46,6 +52,9 @@ bool DatabaseManager::initialize()
     }
 
     qDebug() << "Database initialized successfully:" << dbPath;
+
+    fixRegistrationTimezone();
+
     return true;
 }
 
@@ -106,20 +115,30 @@ bool DatabaseManager::createTables()
     return true;
 }
 
-bool DatabaseManager::addEmployee(const QString& name, const QString& department, const QString& faceImagePath)
+bool DatabaseManager::addEmployee(int employeeId, const QString& name, const QString& department, const QString& faceImagePath)
 {
+    QSqlQuery checkQuery(db);
+    checkQuery.prepare("SELECT COUNT(*) FROM employees WHERE id = ?");
+    checkQuery.addBindValue(employeeId);
+    if (checkQuery.exec() && checkQuery.next() && checkQuery.value(0).toInt() > 0) {
+        qDebug() << "Error adding employee: ID" << employeeId << "already exists";
+        return false;
+    }
+
     QSqlQuery query(db);
-    query.prepare("INSERT INTO employees (name, department, face_image_path) VALUES (?, ?, ?)");
+    query.prepare("INSERT INTO employees (id, name, department, face_image_path, register_time) VALUES (?, ?, ?, ?, ?)");
+    query.addBindValue(employeeId);
     query.addBindValue(name);
     query.addBindValue(department);
     query.addBindValue(faceImagePath);
+    query.addBindValue(QDateTime::currentDateTime().toString("yyyy-MM-dd hh:mm:ss"));
 
     if (!query.exec()) {
         qDebug() << "Error adding employee:" << query.lastError().text();
         return false;
     }
 
-    qDebug() << "Employee added successfully:" << name;
+    qDebug() << "Employee added successfully: ID=" << employeeId << ", Name=" << name;
     return true;
 }
 
@@ -503,4 +522,36 @@ QMap<QString, int> DatabaseManager::getDepartmentStats(const QDate& date)
     }
 
     return stats;
+}
+
+bool DatabaseManager::fixRegistrationTimezone()
+{
+    QSqlQuery query(db);
+    query.exec("SELECT id, register_time FROM employees");
+
+    int fixedCount = 0;
+    while (query.next()) {
+        int id = query.value(0).toInt();
+        QDateTime regTime = query.value(1).toDateTime();
+
+        if (regTime.isValid()) {
+            Qt::TimeSpec spec = regTime.timeSpec();
+            if (spec == Qt::UTC) {
+                QDateTime localTime = regTime.toLocalTime();
+                QSqlQuery updateQuery(db);
+                updateQuery.prepare("UPDATE employees SET register_time = ? WHERE id = ?");
+                updateQuery.addBindValue(localTime.toString("yyyy-MM-dd hh:mm:ss"));
+                updateQuery.addBindValue(id);
+                if (updateQuery.exec()) {
+                    fixedCount++;
+                }
+            }
+        }
+    }
+
+    if (fixedCount > 0) {
+        qDebug() << "[DB] ✅ 修正了" << fixedCount << "条注册时间的时区问题(UTC→本地时间)";
+    }
+
+    return true;
 }

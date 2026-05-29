@@ -2,9 +2,6 @@
 #include <iostream>
 
 FaceDetector::FaceDetector()
-    : scaleFactor(1.1)
-    , minNeighbors(3)
-    , minSize(30, 30)
 {
 }
 
@@ -12,34 +9,78 @@ FaceDetector::~FaceDetector()
 {
 }
 
-bool FaceDetector::loadCascade(const std::string& cascadePath)
+bool FaceDetector::loadModel(const std::string& modelPath)
 {
-    if (!faceCascade.load(cascadePath)) {
-        std::cerr << "Error: Could not load face cascade from " << cascadePath << std::endl;
+    try {
+        detector = cv::FaceDetectorYN::create(
+            modelPath, "", inputSize, scoreThreshold);
+        
+        if (detector.empty()) {
+            std::cerr << "[FaceDetector] ❌ 无法创建YuNet检测器" << std::endl;
+            isLoaded = false;
+            return false;
+        }
+        
+        isLoaded = true;
+        std::cout << "[FaceDetector] ✅ YuNet模型加载成功" << std::endl;
+        return true;
+        
+    } catch (const cv::Exception& e) {
+        std::cerr << "[FaceDetector] ❌ 加载异常: " << e.what() << std::endl;
+        isLoaded = false;
         return false;
     }
-    std::cout << "Face cascade loaded successfully from " << cascadePath << std::endl;
-    return true;
 }
 
+// 核心方法：返回 YuNet 原始输出矩阵
+// 参考代码的做法：fd->detect(img, faces) 直接使用 faces 矩阵
+cv::Mat FaceDetector::detectFacesRaw(const cv::Mat& frame)
+{
+    if (!isLoaded || frame.empty() || detector.empty()) {
+        return cv::Mat();
+    }
+    
+    try {
+        detector->setInputSize(frame.size());
+        
+        cv::Mat faces;
+        int numFaces = detector->detect(frame, faces);
+        
+        if (numFaces <= 0 || faces.empty()) {
+            return cv::Mat();
+        }
+        
+        return faces;
+        
+    } catch (const cv::Exception& e) {
+        std::cerr << "[FaceDetector] 检测异常: " << e.what() << std::endl;
+        return cv::Mat();
+    }
+}
+
+// 兼容接口：返回边界框列表
 std::vector<cv::Rect> FaceDetector::detectFaces(const cv::Mat& frame)
 {
-    std::vector<cv::Rect> faces;
-    if (frame.empty()) {
-        return faces;
+    std::vector<cv::Rect> bboxes;
+    
+    cv::Mat faces = detectFacesRaw(frame);
+    
+    if (faces.empty()) {
+        return bboxes;
     }
-
-    cv::Mat grayFrame;
-    if (frame.channels() == 3) {
-        cvtColor(frame, grayFrame, cv::COLOR_BGR2GRAY);
-    } else {
-        grayFrame = frame.clone();
+    
+    for (int r = 0; r < faces.rows; ++r) {
+        int x = static_cast<int>(faces.at<float>(r, 0));
+        int y = static_cast<int>(faces.at<float>(r, 1));
+        int w = static_cast<int>(faces.at<float>(r, 2));
+        int h = static_cast<int>(faces.at<float>(r, 3));
+        
+        if (w > 0 && h > 0) {
+            bboxes.push_back(cv::Rect(x, y, w, h));
+        }
     }
-
-    equalizeHist(grayFrame, grayFrame);
-    faceCascade.detectMultiScale(grayFrame, faces, scaleFactor, minNeighbors, 0, minSize);
-
-    return faces;
+    
+    return bboxes;
 }
 
 cv::Rect FaceDetector::getLargestFace(const cv::Mat& frame)
@@ -49,28 +90,21 @@ cv::Rect FaceDetector::getLargestFace(const cv::Mat& frame)
     if (faces.empty()) {
         return cv::Rect();
     }
-
-    cv::Rect largestFace = faces[0];
-    for (const auto& face : faces) {
-        if (face.area() > largestFace.area()) {
-            largestFace = face;
+    
+    cv::Rect largest = faces[0];
+    for (const auto& f : faces) {
+        if (f.area() > largest.area()) {
+            largest = f;
         }
     }
-
-    return largestFace;
+    
+    return largest;
 }
 
-void FaceDetector::setScaleFactor(double factor)
+void FaceDetector::setInputSize(const cv::Size& size)
 {
-    scaleFactor = factor;
-}
-
-void FaceDetector::setMinNeighbors(int neighbors)
-{
-    minNeighbors = neighbors;
-}
-
-void FaceDetector::setMinSize(cv::Size size)
-{
-    minSize = size;
+    inputSize = size;
+    if (!detector.empty()) {
+        detector->setInputSize(size);
+    }
 }

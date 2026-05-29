@@ -45,6 +45,7 @@ private:
     // UI 组件
     QLabel *cameraPreview;
     QLabel *capturedFace;
+    QLineEdit *idEdit;
     QLineEdit *nameEdit;
     QComboBox *departmentCombo;
     QPushButton *captureBtn;
@@ -62,6 +63,10 @@ private:
     QTimer *cameraTimer;
     bool isCameraOpenForCapture = false;
     cv::Mat capturedImage;
+    
+    // 保存原始帧和YuNet检测行（用于注册时与识别使用相同的特征提取方式）
+    cv::Mat capturedOriginalFrame;
+    cv::Mat capturedFaceRow;
     
     // 初始化函数
     void setupUI();

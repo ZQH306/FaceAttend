@@ -32,9 +32,10 @@ public:
     bool isOpen() const;
     
     // 员工管理
-    bool addEmployee(const QString& name, const QString& department, const QString& faceImagePath);
+    bool addEmployee(int employeeId, const QString& name, const QString& department, const QString& faceImagePath);
     bool deleteEmployee(int employeeId);
     bool updateEmployee(int employeeId, const QString& name, const QString& department);
+    bool fixRegistrationTimezone();
     std::vector<EmployeeRecord> getAllEmployees();
     EmployeeRecord getEmployeeById(int employeeId);
     int getEmployeeCount();

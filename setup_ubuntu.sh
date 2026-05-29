@@ -2,14 +2,16 @@
 
 # ============================================================
 # 人脸考勤系统 - Ubuntu 20.04 环境配置脚本
-# Qt 5.14.2 + OpenCV 4.x
+# Qt 5.14.2 + OpenCV 4.5.4+
+# 使用 YuNet (检测) + SFace (识别) 深度学习模型
 # ============================================================
 
 set -e  # 遇到错误立即退出
 
 echo "=========================================="
 echo "  人脸考勤系统 - 环境配置工具"
-echo "  Ubuntu 20.04 + Qt 5.14.2 + OpenCV"
+echo "  Ubuntu 20.04 + Qt 5.14.2 + OpenCV 4.5.4+"
+echo "  模型: YuNet + SFace"
 echo "=========================================="
 echo ""
 
@@ -17,6 +19,7 @@ echo ""
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
+CYAN='\033[0;36m'
 NC='\033[0m' # No Color
 
 print_status() {
@@ -29,6 +32,10 @@ print_warning() {
 
 print_error() {
     echo -e "${RED}[✗]${NC} $1"
+}
+
+print_info() {
+    echo -e "${CYAN}[i]${NC} $1"
 }
 
 # ==================== 步骤 1：更新系统包 ====================
@@ -106,16 +113,39 @@ export LD_LIBRARY_PATH=/opt/qt514/lib:$LD_LIBRARY_PATH
 
 print_status "Qt 环境变量已设置"
 
-# ==================== 步骤 4：安装 OpenCV ====================
+# ==================== 步骤 4：安装 OpenCV 4.5.4+ ====================
 echo ""
 echo "步骤 4/6: 检查 OpenCV 安装状态..."
 
 if pkg-config --modversion opencv4 >/dev/null 2>&1; then
     OPENCV_VERSION=$(pkg-config --modversion opencv4)
-    print_status "OpenCV $OPENCV_VERSION 已安装"
+    
+    # 版本检查：需要 4.5.4+ 才支持 YuNet 和 SFace
+    IFS='.' read -ra VER <<< "$OPENCV_VERSION"
+    MAJOR=${VER[0]}
+    MINOR=${VER[1]}
+    PATCH=${VER[2]:-0}
+    
+    if [ "$MAJOR" -gt 4 ] || { [ "$MAJOR" -eq 4 ] && [ "$MINOR" -gt 5 ]; } || 
+       { [ "$MAJOR" -eq 4 ] && [ "$MINOR" -eq 5 ] && [ "$PATCH" -ge 4 ]; }; then
+        print_status "OpenCV $OPENCV_VERSION 已安装（满足要求：>= 4.5.4）"
+        print_info "支持 YuNet 和 SFace 深度学习模型 ✅"
+    else
+        print_warning "OpenCV $OPENCV_VERSION 版本过低！"
+        print_warning "需要 OpenCV >= 4.5.4 才能使用 YuNet 和 SFace"
+        print_warning "请从源码编译 OpenCV 或升级到更高版本"
+        print_info "参考: https://docs.opencv.org/4.x/d7/d9f/tutorial_linux_install.html"
+        
+        read -p "是否继续？（可能无法使用深度学习功能）(y/n) " -n 1 -r
+        echo ""
+        if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+            exit 1
+        fi
+    fi
 elif pkg-config --modversion opencv >/dev/null 2>&1; then
     OPENCV_VERSION=$(pkg-config --modversion opencv)
-    print_status "OpenCV $OPENCV_VERSION 已安装（旧版命名）"
+    print_warning "OpenCV $OPENCV_VERSION 已安装（旧版命名）"
+    print_warning "请确认版本 >= 4.5.4 以支持深度学习功能"
 else
     print_warning "未检测到 OpenCV，使用 apt 安装..."
     
@@ -124,61 +154,75 @@ else
         python3-opencv
     
     print_status "OpenCV 已通过 apt 安装"
-fi
-
-# 检查 opencv_contrib（用于 face 模块）
-echo ""
-if [ -d "/usr/include/opencv4/opencv2/face" ] || [ -d "/usr/include/opencv2/face" ]; then
-    print_status "OpenCV face 模块已找到"
-else
-    print_warning "未找到 OpenCV face 模块（LBPHFaceRecognizer）"
-    print_warning "你可能需要从源码编译带 contrib 的 OpenCV"
-    print_warning "或者改用 EigenFace/FisherFace 识别算法"
-    echo ""
-    read -p "是否继续？(y/n) " -n 1 -r
-    echo ""
-    if [[ ! $REPLY =~ ^[Yy]$ ]]; then
-        exit 1
-    fi
+    print_warning "注意：apt 版本可能不支持 YuNet/SFace，建议从源码编译 4.5.4+"
 fi
 
 # ==================== 步骤 5：创建必要目录 ====================
 echo ""
 echo "步骤 5/6: 创建项目目录结构..."
 
-mkdir -p faces photos build
+mkdir -p models faces photos build
 
-print_status "目录已创建：faces/, photos/, build/"
+print_status "目录已创建：models/, faces/, photos/, build/"
 
-# ==================== 步骤 6：验证级联分类器文件 ====================
+# ==================== 步骤 6：检查并下载 ONNX 深度学习模型 ====================
 echo ""
-echo "步骤 6/6: 检查 Haar 级联分类器文件..."
+echo "步骤 6/6: 检查深度学习模型..."
 
-CASCADE_FOUND=false
-CASCADE_PATHS=(
-    "/usr/share/opencv4/haarcascades/haarcascade_frontalface_alt.xml"
-    "/usr/share/opencv/haarcascades/haarcascade_frontalface_alt.xml"
-    "/usr/local/share/opencv4/haarcascades/haarcascade_frontalface_alt.xml"
-)
+MODELS_OK=true
 
-for path in "${CASCADE_PATHS[@]}"; do
-    if [ -f "$path" ]; then
-        CASCADE_FOUND=true
-        print_status "找到级联分类器：$path"
-        
-        # 创建符号链接到项目目录（可选）
-        ln -sf "$path" "./haarcascade_frontalface_alt.xml" 2>/dev/null || true
-        break
+# 检查 YuNet 人脸检测模型
+YUNET_MODEL="models/yunet.onnx"
+if [ -f "$YUNET_MODEL" ]; then
+    print_status "YuNet 检测模型已存在: $YUNET_MODEL"
+else
+    MODELS_OK=false
+    print_warning "未找到 YuNet 检测模型"
+fi
+
+# 检查 SFace 人脸识别模型
+SFACE_MODEL="models/face_recognizer_fast.onnx"
+if [ -f "$SFACE_MODEL" ]; then
+    print_status "SFace 识别模型已存在: $SFACE_MODEL"
+else
+    MODELS_OK=false
+    print_warning "未找到 SFace 识别模型"
+fi
+
+# 如果模型不完整，提示下载
+if [ "$MODELS_OK" = false ]; then
+    echo ""
+    print_info "需要下载深度学习模型文件："
+    echo ""
+    echo "  📦 模型文件列表："
+    echo "     1. yunet.onnx (~338KB) - 人脸检测器"
+    echo "     2. face_recognizer_fast.onnx (~36.9MB) - SFace识别器"
+    echo ""
+    echo "  📥 下载地址（OpenCV 官方 Zoo）："
+    echo ""
+    echo "  ┌─ YuNet (人脸检测)："
+    echo "  │  https://github.com/opencv/opencv_zoo/tree/master/models/face_detection_yunet"
+    echo "  │  直接下载链接："
+    echo "  │  https://github.com/opencv/opencv_zoo/raw/master/models/face_detection_yunet/face_detection_yunet_2022mar.onnx"
+    echo ""
+    echo "  └─ SFace (人脸识别)："
+    echo "     https://github.com/opencv/opencv_zoo/tree/master/models/face_recognition_sface"
+    echo "     直接下载链接："
+    echo "     https://github.com/opencv/opencv_zoo/raw/master/models/face_recognition_sface/face_recognition_sface_2021dec.onnx"
+    echo ""
+    echo "  📁 下载后请重命名为："
+    echo "     • face_detection_yunet_2022mar.onnx → yunet.onnx"
+    echo "     • face_recognition_sface_2021dec.onnx → face_recognizer_fast.onnx"
+    echo "  并放置到 models/ 目录下"
+    echo ""
+    
+    read -p "模型文件已准备好？按回车继续 (或 Ctrl+C 取消)..."
+    
+    # 再次检查
+    if [ ! -f "$YUNET_MODEL" ] || [ ! -f "$SFACE_MODEL" ]; then
+        print_error "模型文件仍然缺失！程序可能无法正常运行"
+        exit 1
     fi
-done
-
-if [ "$CASCADE_FOUND" = false ]; then
-    print_error "未找到 haarcascade_frontalface_alt.xml 文件！"
-    print_error "请运行以下命令下载："
-    echo ""
-    echo "  wget https://raw.githubusercontent.com/opencv/opencv/master/data/haarcascades/haarcascade_frontalface_alt.xml"
-    echo ""
-    exit 1
 fi
 
 # ==================== 完成 ====================
@@ -186,6 +230,12 @@ echo ""
 echo "=========================================="
 echo -e "${GREEN}[✓] 环境配置完成！${NC}"
 echo "=========================================="
+echo ""
+echo "🎯 技术栈："
+echo "  • 框架: Qt 5.14.2"
+echo "  • 视觉库: OpenCV 4.5.4+"
+echo "  • 人脸检测: YuNet (深度学习)"
+echo "  • 人脸识别: SFace (深度学习, LFW 99.60%)"
 echo ""
 echo "下一步操作："
 echo ""
@@ -199,7 +249,7 @@ echo "     make -j$(nproc)"
 echo ""
 echo "  3. 运行程序："
 echo "     export LD_LIBRARY_PATH=/opt/qt514/lib:\$LD_LIBRARY_PATH"
-echo "     ./FaceAttendanceSystem"
+echo "     ./run.sh"
 echo ""
 echo "或者直接运行一键编译脚本："
 echo "  ./build.sh"

@@ -127,21 +127,28 @@ void EmployeeManager::setupUI()
     QGroupBox *infoGroup = new QGroupBox("员工信息", this);
     QGridLayout *infoLayout = new QGridLayout(infoGroup);
 
-    infoLayout->addWidget(new QLabel("姓名：", this), 0, 0);
+    infoLayout->addWidget(new QLabel("工号：", this), 0, 0);
+    idEdit = new QLineEdit(this);
+    idEdit->setPlaceholderText("1-6位数字（如：1001）");
+    idEdit->setMaxLength(6);
+    idEdit->setValidator(new QIntValidator(1, 999999, this));
+    infoLayout->addWidget(idEdit, 0, 1);
+
+    infoLayout->addWidget(new QLabel("姓名：", this), 1, 0);
     nameEdit = new QLineEdit(this);
     nameEdit->setPlaceholderText("请输入员工姓名");
-    infoLayout->addWidget(nameEdit, 0, 1);
+    infoLayout->addWidget(nameEdit, 1, 1);
 
-    infoLayout->addWidget(new QLabel("部门：", this), 1, 0);
+    infoLayout->addWidget(new QLabel("部门：", this), 2, 0);
     departmentCombo = new QComboBox(this);
     departmentCombo->setEditable(true);
     departmentCombo->setCurrentText("选择或输入部门");
-    infoLayout->addWidget(departmentCombo, 1, 1);
+    infoLayout->addWidget(departmentCombo, 2, 1);
 
     registerBtn = new QPushButton("✅ 注册员工", this);
     registerBtn->setObjectName("registerBtn");
-    registerBtn->setEnabled(false); // 需要先拍照才能注册
-    infoLayout->addWidget(registerBtn, 2, 0, 1, 2);
+    registerBtn->setEnabled(false);
+    infoLayout->addWidget(registerBtn, 3, 0, 1, 2);
 
     leftLayout->addWidget(infoGroup);
 
@@ -255,22 +262,44 @@ void EmployeeManager::captureFace()
         return;
     }
 
-    // 人脸检测并裁剪
-    cv::Rect faceRect = faceDetector->getLargestFace(frame);
+    // 使用 YuNet 检测人脸（获取原始检测行，包含关键点）
+    cv::Mat facesMat = faceDetector->detectFacesRaw(frame);
     
-    if (faceRect.empty()) {
+    if (facesMat.empty()) {
         QMessageBox::warning(this, "警告", "未检测到人脸！\n\n请确保：\n1. 正对摄像头\n2. 光线充足\n3. 脸部清晰可见");
         return;
     }
 
-    // 扩展人脸区域（增加边距）
-    int margin = faceRect.width * 0.3;
-    int x = std::max(0, faceRect.x - margin);
-    int y = std::max(0, faceRect.y - margin);
-    int width = std::min(frame.cols - x, faceRect.width + margin * 2);
-    int height = std::min(frame.rows - y, faceRect.height + margin * 2);
-
-    capturedImage = frame(cv::Rect(x, y, width, height)).clone();
+    // 找到最大人脸（第一列面积最大）
+    int bestRow = 0;
+    float maxArea = 0;
+    for (int r = 0; r < facesMat.rows; ++r) {
+        float w = facesMat.at<float>(r, 2);
+        float h = facesMat.at<float>(r, 3);
+        float area = w * h;
+        if (area > maxArea) {
+            maxArea = area;
+            bestRow = r;
+        }
+    }
+    
+    // 保存原始帧和检测行（用于注册时提取特征）
+    capturedOriginalFrame = frame.clone();
+    capturedFaceRow = facesMat.row(bestRow).clone();
+    
+    // 同时裁剪人脸用于UI显示
+    int x = static_cast<int>(facesMat.at<float>(bestRow, 0));
+    int y = static_cast<int>(facesMat.at<float>(bestRow, 1));
+    int w = static_cast<int>(facesMat.at<float>(bestRow, 2));
+    int h = static_cast<int>(facesMat.at<float>(bestRow, 3));
+    
+    int margin = static_cast<int>(w * 0.3);
+    int mx = std::max(0, x - margin);
+    int my = std::max(0, y - margin);
+    int mw = std::min(frame.cols - mx, w + margin * 2);
+    int mh = std::min(frame.rows - my, h + margin * 2);
+    
+    capturedImage = frame(cv::Rect(mx, my, mw, mh)).clone();
     
     // 显示捕获的人脸
     QImage faceImage = cvMatToQImage(capturedImage);
@@ -297,13 +326,20 @@ void EmployeeManager::registerEmployee()
         return;
     }
 
+    int empId = idEdit->text().trimmed().toInt();
     QString name = nameEdit->text().trimmed();
     QString department = departmentCombo->currentText().trimmed();
 
-    // 保存人脸图片到文件（使用可执行文件所在目录作为基准）
-    QString appDir = QCoreApplication::applicationDirPath();
-    QString facesDir = appDir + "/faces";
-    QDir().mkpath(facesDir); // 确保目录存在
+    QDir dir(QCoreApplication::applicationDirPath());
+    while (!dir.isRoot()) {
+        if (dir.exists("models")) {
+            break;
+        }
+        dir.cdUp();
+    }
+    QString projectRoot = dir.absolutePath();
+    QString facesDir = projectRoot + "/faces";
+    QDir().mkpath(facesDir);
     
     QString timestamp = QDateTime::currentDateTime().toString("yyyyMMdd_hhmmss");
     QString faceImagePath = QString("%1/%2_%3.jpg").arg(facesDir).arg(name).arg(timestamp);
@@ -316,61 +352,46 @@ void EmployeeManager::registerEmployee()
         return;
     }
 
-    // 添加到数据库
-    bool dbSuccess = DatabaseManager::instance().addEmployee(name, department, faceImagePath);
+    bool dbSuccess = DatabaseManager::instance().addEmployee(empId, name, department, faceImagePath);
     if (!dbSuccess) {
-        QMessageBox::critical(this, "错误", "添加员工到数据库失败！");
-        QFile(faceImagePath).remove(); // 清理已保存的图片
+        QMessageBox::critical(this, "错误", "添加员工到数据库失败！\n\n可能原因：工号已被占用");
+        QFile(faceImagePath).remove();
         return;
     }
 
-    // 获取新员工的 ID
-    int newId = DatabaseManager::instance().getAllEmployees().back().id;
+    faceRecognizer->addEmployee(empId, name.toStdString(), department.toStdString());
 
-    // 更新人脸识别模型
-    faceRecognizer->addEmployee(newId, name.toStdString(), department.toStdString());
+    if (!capturedOriginalFrame.empty() && !capturedFaceRow.empty()) {
+        faceRecognizer->trainModelWithFrame(empId, capturedOriginalFrame, capturedFaceRow);
+    } else {
+        auto allEmployees = DatabaseManager::instance().getAllEmployees();
+        std::vector<cv::Mat> trainingImages;
+        std::vector<int> trainingLabels;
 
-    // 重新训练模型
-    auto allEmployees = DatabaseManager::instance().getAllEmployees();
-    std::vector<cv::Mat> trainingImages;
-    std::vector<int> trainingLabels;
+        for (const auto& emp : allEmployees) {
+            cv::Mat faceImg = cv::imread(emp.faceImagePath.toStdString());
+            if (!faceImg.empty()) {
+                trainingImages.push_back(faceImg);
+                trainingLabels.push_back(emp.id);
+            }
+        }
 
-    for (const auto& emp : allEmployees) {
-        cv::Mat faceImg = cv::imread(emp.faceImagePath.toStdString());
-        if (!faceImg.empty()) {
-            trainingImages.push_back(faceImg);
-            trainingLabels.push_back(emp.id);
+        if (!trainingImages.empty()) {
+            faceRecognizer->trainModel(trainingImages, trainingLabels);
         }
     }
 
-    if (!trainingImages.empty()) {
-        bool trainSuccess = faceRecognizer->trainModel(trainingImages, trainingLabels);
-        
-        // 使用可执行文件所在目录保存模型
-        QString modelSavePath = QCoreApplication::applicationDirPath() + "/face_model.yml";
-        bool modelSaveSuccess = faceRecognizer->saveModel(modelSavePath.toStdString());
-        
-        qDebug() << "[PATH] Saving model to:" << modelSavePath;
-
-        if (trainSuccess && modelSaveSuccess) {
-            qDebug() << "Model retrained successfully with" << trainingImages.size() << "samples";
-        } else {
-            qWarning() << "Failed to retrain or save model";
-        }
-    }
-
-    // 成功提示
-    QMessageBox::information(this, "注册成功", 
+    QMessageBox::information(this, "注册成功",
         QString("员工注册成功！\n\n"
-                "姓名：%1\n"
-                "工号：%2\n"
+                "工号：%1\n"
+                "姓名：%2\n"
                 "部门：%3\n\n"
                 "该员工现在可以使用人脸打卡了。")
+        .arg(empId)
         .arg(name)
-        .arg(newId)
         .arg(department));
 
-    // 清空输入框和图像
+    idEdit->clear();
     nameEdit->clear();
     departmentCombo->setCurrentIndex(0);
     capturedFace->clear();
@@ -379,7 +400,6 @@ void EmployeeManager::registerEmployee()
     capturedImage.release();
     registerBtn->setEnabled(false);
 
-    // 刷新员工列表
     refreshEmployeeList();
 }
 
@@ -401,13 +421,20 @@ void EmployeeManager::deleteSelectedEmployee()
     );
 
     if (reply == QMessageBox::Yes) {
-        // 从数据库删除
+        EmployeeRecord empRecord = DatabaseManager::instance().getEmployeeById(employeeId);
+        QString faceImagePath = empRecord.faceImagePath;
+
         bool success = DatabaseManager::instance().deleteEmployee(employeeId);
         
         if (success) {
-            // 从识别器中移除（需要重新训练）
+            if (!faceImagePath.isEmpty() && QFile::exists(faceImagePath)) {
+                if (QFile::remove(faceImagePath)) {
+                    qDebug() << "[DELETE] 已删除人脸照片:" << faceImagePath;
+                } else {
+                    qDebug() << "[DELETE] ⚠️ 删除人脸照片失败:" << faceImagePath;
+                }
+            }
             
-            // 刷新列表并重新训练模型
             refreshEmployeeList();
             
             // 重新训练模型（简化处理：直接从数据库重新加载所有数据）
@@ -429,7 +456,12 @@ void EmployeeManager::deleteSelectedEmployee()
                     faceRecognizer->addEmployee(emp.id, emp.name.toStdString(), emp.department.toStdString());
                 }
                 faceRecognizer->trainModel(trainingImages, trainingLabels);
-                QString delModelPath = QCoreApplication::applicationDirPath() + "/face_model.yml";
+                QDir delDir(QCoreApplication::applicationDirPath());
+                while (!delDir.isRoot()) {
+                    if (delDir.exists("models")) break;
+                    delDir.cdUp();
+                }
+                QString delModelPath = delDir.absolutePath() + "/face_model.yml";
                 faceRecognizer->saveModel(delModelPath.toStdString());
             } else {
                 faceRecognizer->clearEmployees();
@@ -503,6 +535,33 @@ void EmployeeManager::updateCameraFrame()
 
 bool EmployeeManager::validateInput()
 {
+    QString idText = idEdit->text().trimmed();
+    if (idText.isEmpty()) {
+        QMessageBox::warning(this, "验证失败", "请输入工号！");
+        idEdit->setFocus();
+        return false;
+    }
+
+    bool ok = false;
+    int empId = idText.toInt(&ok);
+    if (!ok || empId <= 0) {
+        QMessageBox::warning(this, "验证失败", "工号必须为1-999999之间的正整数！");
+        idEdit->setFocus();
+        idEdit->selectAll();
+        return false;
+    }
+
+    auto employees = DatabaseManager::instance().getAllEmployees();
+    for (const auto& emp : employees) {
+        if (emp.id == empId) {
+            QMessageBox::warning(this, "验证失败",
+                QString("工号 %1 已被员工 \"%2\" 使用！\n\n请使用其他工号。").arg(empId).arg(emp.name));
+            idEdit->setFocus();
+            idEdit->selectAll();
+            return false;
+        }
+    }
+
     if (nameEdit->text().trimmed().isEmpty()) {
         QMessageBox::warning(this, "验证失败", "请输入员工姓名！");
         nameEdit->setFocus();
@@ -515,11 +574,9 @@ bool EmployeeManager::validateInput()
         return false;
     }
 
-    // 检查是否重名
-    auto employees = DatabaseManager::instance().getAllEmployees();
     for (const auto& emp : employees) {
         if (emp.name == nameEdit->text().trimmed()) {
-            QMessageBox::warning(this, "验证失败", 
+            QMessageBox::warning(this, "验证失败",
                 QString("员工 \"%1\" 已存在！\n\n请使用不同的姓名。").arg(nameEdit->text()));
             nameEdit->setFocus();
             nameEdit->selectAll();

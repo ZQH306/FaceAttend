@@ -1,309 +1,205 @@
-# 🎭 FaceAttend - 智能人脸考勤系统
+# FaceAttend - 人脸考勤系统
 
-<p align="center">
-  <strong>基于 Qt 5.14.2 + OpenCV 4.x 的现代化人脸识别考勤系统</strong>
-</p>
+基于 Qt + OpenCV DNN 的离线人脸识别考勤系统，采用 YuNet 人脸检测与 SFace 人脸识别方案，即注册即识别，无需提前训练。
 
-<p align="center">
-  <img src="https://via.placeholder.com/800x400?text=FaceAttend+Main+Interface&font_size=24" alt="FaceAttend 主界面" />
-</p>
+> 文档版本: v1.1
 
 ---
 
-## ✨ 功能特性
+## 功能特性
 
-### 核心功能
-- 🎯 **实时人脸检测** - Haar 级联分类器，30 FPS 实时检测
-- 🧠 **智能人脸识别** - 直方图比对算法，快速准确
-- ✅ **签到/签退双模式** - 完整的上下班打卡流程
-- 🔘 **手动/自动双模式** - 灵活的打卡方式选择
-- 👥 **多人支持** - 同时识别多张人脸
-- 💾 **数据持久化** - SQLite 数据库，安全可靠
-- 📊 **统计报表** - 支持导出 CSV，Excel 可直接打开
+- **实时人脸检测与识别** -- 绿框标注已注册人员（显示姓名与相似度百分比），红框标注未识别人脸
+- **手动/自动双模式打卡** -- 手动模式由用户确认操作，自动模式检测到人脸后自动完成签到或签退
+- **人员管理** -- 注册时手动填写工号（1-6位数字，唯一性校验），拍照录入人脸
+- **考勤统计与CSV导出** -- 按日期范围查询记录，支持导出为CSV格式
+- **SQLite数据库存储** -- 轻量嵌入式数据库，零配置，数据完全本地化
+- **防重复机制** -- 每人每日仅可签到、签退各一次
 
-### 新增功能 (v1.1)
-- 🚪 **签退功能** - 支持下班签退打卡
-- ⏱️ **3秒延迟** - 自动模式下更合理的反应时间
-- 🔒 **防重复机制** - 每天只能签到/签退各一次
-- 🎨 **中文完美渲染** - 使用 Qt QPainter 解决中文显示问题
-- 📁 **路径标准化** - 所有数据统一存储在 build/ 目录
+---
 
-## 🛠️ 技术栈
+## 技术架构
 
-| 组件 | 技术 | 版本 |
-|------|------|------|
-| GUI框架 | Qt (C++) | 5.14.2 |
-| 图像处理 | OpenCV | 4.5.4 |
+### 技术栈
+
+| 组件 | 技术 | 版本要求 |
+|------|------|----------|
+| GUI框架 | Qt | 5.14.2 |
+| 图像处理 | OpenCV | 4.5.4+ (需包含DNN模块) |
 | 数据库 | SQLite | 内置 |
 | 构建工具 | CMake | 3.10+ |
 | 编程语言 | C++ | C++14 |
 
-## 📋 系统要求
+### 识别方案
 
-- ✅ **操作系统**: Ubuntu 20.04 LTS (或更新版本)
-- ✅ **硬件**: 双核 CPU + 4GB RAM + USB摄像头
-- ✅ **依赖**: Qt 5.14.2, OpenCV 4.x
+| 模块 | 模型 | 说明 |
+|------|------|------|
+| 人脸检测 | YuNet (yunet.onnx) | OpenCV官方人脸检测器，输出N x 15矩阵（bbox + 5关键点 + 置信度） |
+| 人脸识别 | SFace (face_recognizer_fast.onnx) | OpenCV官方人脸识别器，128维特征向量，LFW准确率99.60% |
 
-## 🚀 快速开始
+关键设计要点：
 
-### 方式 A：已安装依赖（推荐）
-
-```bash
-# 1. 克隆仓库
-git clone <your-repo-url>
-cd FaceAttend
-
-# 2. 赋予脚本权限
-chmod +x *.sh
-
-# 3. 编译
-./build.sh
-
-# 4. 运行
-./run.sh
-```
-
-### 方式 B：从零开始安装
-
-```bash
-# 运行完整环境安装脚本（自动安装 Qt + OpenCV）
-./setup_full.sh
-
-# 然后编译运行...
-./build.sh && ./run.sh
-```
-
-详细安装指南请查看 [UBUNTU_GUIDE.md](UBUNTU_GUIDE.md)
-
-## 📖 文档
-
-| 文档 | 说明 | 适用人群 |
-|------|------|---------|
-| [**QUICK_START.md**](QUICK_START.md) | ⚡ 一页纸快速入门 | 新手、急性子 |
-| [**USER_GUIDE.md**](USER_GUIDE.md) | 📘 完整使用手册 | 所有用户 |
-| [**UBUNTU_GUIDE.md**](UBUNTU_GUIDE.md) | 🐧 Ubuntu 部署指南 | 系统管理员 |
-
-## 🎮 核心功能演示
-
-### 1️⃣ 录入新员工人脸
-
-```
-Ctrl+M → 打开人员管理 → 📸拍照 → 填写信息 → ✅注册
-```
-
-详见 [USER_GUIDE.md 第 1 章](USER_GUIDE.md#1️⃣-录入新员工人脸)
-
-### 2️⃣ 人脸签到/签退打卡
-
-#### 手动模式（默认推荐）：
-```
-F1 打开摄像头 → 正对摄像头 → 点击 [✅ 签到打卡] 按钮 → 完成！✅
-下班时点击 [🚪 签退下班] 按钮 → 完成！🚪
-```
-
-#### 自动模式：
-```
-菜单: 签到模式 → ⚡ 自动模式 → F1 打开摄像头 → 正对摄像头 → 等 3 秒 → 自动完成！⚡
-```
-
-> 💡 **提示**: 可通过菜单栏 `签到模式(M)` 随时切换模式
-
-详见 [USER_GUIDE.md 第 2 章](USER_GUIDE.md#2️⃣-人脸签到签退)
-
-### 3️⃣ 查看考勤统计
-
-```
-Ctrl+A → 选择日期范围 → 查看/导出报表
-```
-
-详见 [USER_GUIDE.md 第 3 章](USER_GUIDE.md#3️⃣-查看考勤记录)
-
-## 🔄 签到模式说明
-
-### 🔘 手动模式（默认）
-
-**适用场景**: 正式考勤、精确控制、避免误操作
-
-**操作流程**:
-1. 打开摄像头，系统识别员工
-2. 屏幕显示员工姓名和置信度
-3. 用户点击 **[✅ 签到打卡]** 或 **[🚪 签退下班]** 按钮
-4. 系统执行打卡操作并显示结果
-
-**优点**:
-- ✅ 完全由用户控制，避免误操作
-- ✅ 适合正式考勤环境
-- ✅ 记录准确可靠
+- **余弦相似度阈值**: 0.363，高于此值判定为同一人
+- **关键点对齐**: 使用 `alignCrop` 进行人脸对齐，这是识别精度的关键步骤
+- **即注册即识别**: 注册时提取特征存入模型文件，识别时直接比对，无需离线训练过程
 
 ---
 
-### ⚡ 自动模式
+## 目录结构与文件说明
 
-**适用场景**: 快速通行、熟人环境、高效率需求
+### 源代码文件
 
-**操作流程**:
-1. 切换到自动模式（需确认警告）
-2. 打开摄像头，系统识别员工
-3. **等待 3 秒**
-4. 系统**自动执行**签到或签退
+| 文件 | 作用 |
+|------|------|
+| `main.cpp` | 程序入口，初始化Qt应用并启动主窗口 |
+| `mainwindow.h/cpp/ui` | 主窗口，负责摄像头控制、视频帧处理、人脸框绘制（绿框/红框）、签到/签退逻辑、UI布局 |
+| `facedetector.h/cpp` | 人脸检测器，封装YuNet（yunet.onnx），提供`detectFacesRaw()`返回N×15检测矩阵（含5个关键点） |
+| `dnn_recognizer.h/cpp` | DNN识别引擎，封装SFace（face_recognizer_fast.onnx），提供特征提取（alignCrop+feature）、特征比对（match）、员工注册/识别 |
+| `facerecognizer.h/cpp` | 识别器门面类，组合FaceDetector和DNNRecognizer，提供统一的`predictFace()`、`trainModelWithFrame()`等接口 |
+| `databasemanager.h/cpp` | 数据库管理，SQLite操作（员工CRUD、考勤记录、统计查询），单例模式 |
+| `employeemanager.h/cpp/ui` | 人员管理窗口，注册员工（拍照+填写工号/姓名/部门）、删除员工（同步删除照片文件）、员工列表展示 |
+| `attendancewidget.h/cpp/ui` | 考勤记录窗口，按日期/部门/员工筛选记录，统计出勤率，导出CSV |
 
-**优点**:
-- ⚡ 无需手动点击，快速通行
-- ✅ 适合受控入口场景
+### 构建配置
 
-**注意事项**:
-- ⚠️ 可能导致误操作（如路人经过被误签到）
-- ⚠️ 建议仅在明确了解风险后使用
+| 文件 | 作用 |
+|------|------|
+| `CMakeLists.txt` | CMake构建配置，定义编译选项、Qt/OpenCV依赖、源文件列表 |
 
----
+### 脚本文件
 
-## 📂 项目结构
+| 文件 | 作用 |
+|------|------|
+| `build.sh` | 编译脚本，支持增量编译、`rebuild`完全重编译、`--qt-path`指定Qt路径 |
+| `run.sh` | 启动脚本，自动设置LD_LIBRARY_PATH后运行程序 |
+| `setup_full.sh` | 完整环境安装脚本，自动安装Qt 5.14.2 + OpenCV + 编译项目 |
+| `setup_ubuntu.sh` | Ubuntu快速部署脚本，已装Qt/OpenCV时使用，只编译项目 |
+| `db_manager.sh` | 数据库管理工具，命令行查看/备份/清理/重置数据库 |
+
+### 文档文件
+
+| 文件 | 作用 |
+|------|------|
+| `README.md` | 项目总览，功能特性、技术架构、文件说明、快速开始 |
+| `QUICK_START.md` | 快速入门指南，面向新用户的最简安装和使用步骤 |
+| `USER_GUIDE.md` | 用户使用手册，详细的操作指南（注册、签到、考勤、管理） |
+| `UBUNTU_GUIDE.md` | Ubuntu部署指南，面向管理员/开发者，环境配置和高级设置 |
+
+### 运行时数据目录
 
 ```
 FaceAttend/
-├── 📄 核心源码 (13 files)
-│   ├── main.cpp                    # 程序入口
-│   ├── mainwindow.h/cpp/ui         # 主窗口界面（含模式切换）
-│   ├── facedetector.h/cpp          # 人脸检测模块
-│   ├── facerecognizer.h/cpp        # 人脸识别模块
-│   ├── databasemanager.h/cpp       # 数据库管理
-│   ├── employeemanager.h/cpp/ui    # 人员管理界面
-│   └── attendancewidget.h/cpp/ui   # 考勤统计界面
+├── models/                        # ONNX模型文件
+│   ├── yunet.onnx                 # YuNet人脸检测模型
+│   └── face_recognizer_fast.onnx  # SFace人脸识别模型
 │
-├── 🔧 配置与脚本
-│   ├── CMakeLists.txt              # 构建配置（自动创建目录）
-│   ├── build.sh                   # 自动编译脚本
-│   ├── run.sh                     # 启动脚本
-│   ├── db_manager.sh              # 数据库管理工具
-│   └── setup_full.sh              # 完整环境安装
-│
-├── 📘 文档 (4 files)
-│   ├── README.md                  # 本文件 📖
-│   ├── QUICK_START.md             # 快速入门 ⚡
-│   ├── USER_GUIDE.md              # 使用手册 📘
-│   └── UBUNTU_GUIDE.md            # 部署指南 🐧
-│
-└── 📦 数据目录 (运行时生成于 build/)
-    ├── faces/                     # 员工人脸照片
-    ├── photos/                    # 拍照缓存
-    ├── attendance.db              # SQLite 数据库
-    └── face_model.yml             # 识别模型
+├── faces/                         # 注册人脸照片（运行时生成）
+├── photos/                        # 拍照保存目录（运行时生成）
+├── attendance.db                  # SQLite数据库（运行时生成）
+└── face_model.yml                 # 人脸特征模型（运行时生成）
 ```
 
-## 📁 数据存储说明
-
-所有运行时数据统一存储在 `build/` 目录下：
-
-| 路径 | 内容 | 说明 |
-|------|------|------|
-| `build/faces/` | 员工人脸照片 | 注册时拍摄的人脸图片 |
-| `build/photos/` | 拍照缓存 | 手动拍摄的临时照片 |
-| `build/attendance.db` | SQLite 数据库 | 包含 employees 和 attendance_records 两张表 |
-| `build/face_model.yml` | 识别模型 | OpenCV FileStorage 格式的人脸特征模型 |
-
-> 💡 **优势**: 
-> - ✅ 与源代码分离，便于备份和迁移
-> - ✅ 符合 Unix 文件系统标准
-> - ✅ 避免根目录混乱
-
-## 🔒 安全与隐私
-
-本项目高度重视用户隐私：
-
-- ✅ **人脸照片本地存储** - 不上传云端
-- ✅ **数据库加密保护** - SQLite 可选加密
-- ✅ **无网络请求** - 完全离线运行
-- ✅ **数据自主可控** - 用户完全拥有自己的数据
-
-> ⚠️ **注意**: `build/faces/` 和 `build/attendance.db` 已加入 `.gitignore`，不会提交到 Git
-
-## 🛠️ 开发者工具
-
-### 数据库管理
-
-```bash
-# 使用数据库管理脚本
-./db_manager.sh
-
-# 可用选项：
-# 1) 查看今天的考勤记录
-# 2) 清除今天的记录
-# 3) 清除所有记录
-# 4) 完全重置数据库
-# 5) 查看所有员工列表
-```
-
-### 直接查询数据库
-
-```bash
-cd build
-
-# 查看今天所有签到记录
-sqlite3 attendance.db "SELECT * FROM attendance_records WHERE DATE(check_in_time) = DATE('now');"
-
-# 查看所有员工
-sqlite3 attendance.db "SELECT * FROM employees;"
-```
-
-## 🤝 贡献指南
-
-欢迎提交 Issue 和 Pull Request！
-
-### 开发流程
-
-1. Fork 本仓库
-2. 创建特性分支 (`git checkout -b feature/AmazingFeature`)
-3. 提交更改 (`git commit -m 'Add some AmazingFeature'`)
-4. 推送到分支 (`git push origin feature/AmazingFeature`)
-5. 开启 Pull Request
-
-### 代码规范
-
-- 遵循现有代码风格
-- 注释使用中文（与代码一致）
-- 提交信息使用英文（符合国际惯例）
-
-## 📜 许可证
-
-本项目采用 MIT 许可证 - 详见 [LICENSE](LICENSE) 文件
-
-## 👥 致谢
-
-感谢以下开源项目：
-
-- [Qt Framework](https://www.qt.io/) - 强大的跨平台 GUI 框架
-- [OpenCV](https://opencv.org/) - 开源计算机视觉库
-- [SQLite](https://sqlite.org/) - 轻量级嵌入式数据库
+数据存储路径说明：所有运行时数据（数据库、模型、照片）均存放在项目根目录下，与源代码同级。
 
 ---
 
-<div align="center">
+## 快速开始
 
-**🌟 Star 这个项目如果对你有帮助！**
+### 前置条件
 
-**📖 Issues 欢迎！PRs 更欢迎！**
+- Ubuntu 20.04 LTS 或更新版本
+- Qt 5.14.2
+- OpenCV 4.5.4+ (需编译DNN模块)
+- USB摄像头
 
-</div>
+### 方式一: 已安装依赖
 
-<p align="center">
-  <sub>Made with ❤️ using Qt + OpenCV</sub>
-</p>
+```bash
+git clone <repo-url>
+cd FaceAttend
+chmod +x *.sh
+./build.sh
+./run.sh
+```
+
+### 方式二: 从零部署 (Ubuntu)
+
+```bash
+git clone <repo-url>
+cd FaceAttend
+chmod +x *.sh
+./setup_ubuntu.sh    # 快速部署环境
+./build.sh
+./run.sh
+```
+
+### 方式三: 完整环境安装
+
+```bash
+./setup_full.sh      # 安装Qt + OpenCV等全部依赖
+./build.sh
+./run.sh
+```
+
+### 编译脚本用法
+
+```bash
+./build.sh                    # 增量编译
+./build.sh rebuild            # 清理后重新编译
+./build.sh --qt-path /path   # 指定Qt安装路径
+```
 
 ---
 
-## 📝 版本历史
+## 配置说明
 
-### v1.1 (2026-05-28)
-- ✅ 新增签退功能（下班打卡）
-- ✅ 新增手动/自动双模式切换系统
-- ✅ 修复中文显示问题（使用Qt QPainter渲染）
-- ✅ 修复所有SQL查询缺少exec()的BUG
-- ✅ 路径标准化（所有数据统一在build/目录）
-- ✅ 自动模式延迟调整为3秒
-- ✅ 防重复签到/签退机制
+### 快捷键
 
-### v1.0 (初始版本)
-- ✅ 基础人脸检测与识别
-- ✅ 自动签到功能
-- ✅ 员工信息管理
-- ✅ 考勤记录统计
+| 快捷键 | 功能 |
+|--------|------|
+| F1 | 打开摄像头 |
+| F2 | 关闭摄像头 |
+| Space | 拍照 |
+| Ctrl+M | 打开人员管理 |
+| Ctrl+A | 打开考勤记录 |
+| Ctrl+Q | 退出程序 |
+
+### 工作时间
+
+默认工作时间为 09:00 - 18:00，可在 `databasemanager.cpp` 中修改。
+
+### 模型文件
+
+将以下ONNX模型文件放置于项目根目录的 `models/` 文件夹中：
+
+- `yunet.onnx` -- YuNet人脸检测模型
+- `face_recognizer_fast.onnx` -- SFace人脸识别模型
+
+这两个模型可从OpenCV官方仓库获取。
+
+---
+
+## 常见问题
+
+**Q: 编译时提示找不到OpenCV DNN模块?**
+
+A: 确认OpenCV编译时启用了DNN模块。可通过 `pkg-config --libs opencv4` 检查链接库中是否包含DNN。若未包含，需重新编译OpenCV并开启 `-DBUILD_opencv_dnn=ON`。
+
+**Q: 人脸识别准确率低?**
+
+A: 检查以下几点：(1) 确认 `models/` 目录下的ONNX模型文件完整且版本正确；(2) 注册时确保光线充足、人脸正对摄像头；(3) 关键点对齐（alignCrop）是识别精度的关键，确认该步骤未被跳过。
+
+**Q: 运行时找不到数据库或模型文件?**
+
+A: 所有数据文件均存放在项目根目录下，请确保从项目根目录启动程序（使用 `./run.sh` 而非从build目录直接运行二进制）。
+
+**Q: 如何修改相似度阈值?**
+
+A: 余弦相似度阈值默认为0.363，可在 `facerecognizer.cpp` 中调整。降低阈值可减少误识别但可能增加漏识别，提高阈值则相反。
+
+**Q: 如何重置数据库?**
+
+A: 运行 `./db_manager.sh`，选择"完全重置数据库"；或直接删除项目根目录下的 `attendance.db` 文件，程序下次启动时会自动重建。
+
+**Q: 工号格式要求?**
+
+A: 工号为1-6位纯数字，系统会进行唯一性校验，不可与已注册工号重复。

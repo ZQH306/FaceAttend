@@ -12,52 +12,42 @@ FaceRecognizer::~FaceRecognizer()
 {
 }
 
-cv::Mat FaceRecognizer::computeHistogram(const cv::Mat& faceImage)
+bool FaceRecognizer::initializeDetector(const std::string& yunetModelPath)
 {
-    cv::Mat grayFace;
-    if (faceImage.channels() == 3) {
-        cvtColor(faceImage, grayFace, cv::COLOR_BGR2GRAY);
-    } else {
-        grayFace = faceImage.clone();
+    if (faceDetector.loadModel(yunetModelPath)) {
+        detectorReady = true;
+        std::cout << "[FaceRec] ✅ YuNet检测器初始化成功" << std::endl;
+        return true;
     }
-    
-    // 调整到统一大小
-    cv::Mat resized;
-    cv::resize(grayFace, resized, cv::Size(100, 100));
-    
-    // 计算直方图（使用 LBP 或简单的灰度直方图）
-    cv::Mat hist;
-    int histSize = 256;
-    float range[] = {0, 256};
-    const float* histRange = {range};
-    
-    calcHist(&resized, 1, 0, cv::Mat(), hist, 1, &histSize, &histRange);
-    
-    // 归一化
-    normalize(hist, hist, 0, 1, cv::NORM_MINMAX);
-    
-    return hist;
+    detectorReady = false;
+    return false;
 }
 
-double FaceRecognizer::compareFaces(const cv::Mat& hist1, const cv::Mat& hist2)
+bool FaceRecognizer::initializeRecognizer(const std::string& sfaceModelPath)
 {
-    if (hist1.empty() || hist2.empty()) {
-        return 1.0; // 完全不相似
+    if (dnnRecognizer.initialize(sfaceModelPath)) {
+        recognizerReady = true;
+        std::cout << "[FaceRec] ✅ SFace识别器初始化成功" << std::endl;
+        return true;
     }
-    
-    // 使用相关系数比对（值越小越相似）
-    double correlation = compareHist(hist1, hist2, cv::HISTCMP_CORREL);
-    
-    // 转换为距离（0=完全匹配，1=完全不匹配）
-    double distance = 1.0 - correlation;
-    
-    return distance;
+    recognizerReady = false;
+    return false;
+}
+
+bool FaceRecognizer::isInitialized() const
+{
+    return detectorReady && recognizerReady;
 }
 
 bool FaceRecognizer::trainModel(const std::vector<cv::Mat>& images, const std::vector<int>& labels)
 {
     if (images.empty() || labels.empty() || images.size() != labels.size()) {
-        std::cerr << "Error: Invalid training data" << std::endl;
+        std::cerr << "[FaceRec] 错误：无效的训练数据" << std::endl;
+        return false;
+    }
+
+    if (!recognizerReady) {
+        std::cerr << "[FaceRec] 错误：SFace识别器未初始化" << std::endl;
         return false;
     }
 
@@ -66,87 +56,108 @@ bool FaceRecognizer::trainModel(const std::vector<cv::Mat>& images, const std::v
             int label = labels[i];
             
             auto it = employeeMap.find(label);
-            if (it != employeeMap.end()) {
-                // 更新已有员工的人脸数据
-                it->second.faceImage = images[i];
-                it->second.faceHist = computeHistogram(images[i]);
+            std::string name = (it != employeeMap.end()) ? it->second.name : "";
+            
+            // 使用 extractFeatureFromCropped 从裁剪后的人脸图像提取特征
+            cv::Mat feature = dnnRecognizer.extractFeatureFromCropped(images[i]);
+            
+            if (!feature.empty()) {
+                dnnRecognizer.registerEmployee(label, name, feature);
+                if (it != employeeMap.end()) {
+                    it->second.faceImage = images[i];
+                }
+                std::cout << "[FaceRec] ✅ 特征提取成功: ID=" << label 
+                          << ", 姓名=" << name << std::endl;
             } else {
-                // 新员工，但应该先通过 addEmployee 添加信息
-                EmployeeInfo info;
-                info.id = label;
-                info.faceImage = images[i];
-                info.faceHist = computeHistogram(images[i]);
-                employeeMap[label] = info;
+                std::cerr << "[FaceRec] ⚠️ 无法为员工 " << label << " 提取特征" << std::endl;
             }
         }
 
-        std::cout << "Face recognition model trained successfully with " << images.size() << " samples" << std::endl;
-        std::cout << "Total employees: " << employeeMap.size() << std::endl;
+        std::cout << "[FaceRec] ✅ 训练完成 - " << images.size() << " 个样本, " 
+                  << dnnRecognizer.getDatabaseSize() << " 名员工" << std::endl;
         
-        // 自动保存模型
         saveModel(modelPath);
-        
         return true;
+        
     } catch (const cv::Exception& e) {
-        std::cerr << "Error training face recognizer: " << e.what() << std::endl;
+        std::cerr << "[FaceRec] ❌ 训练异常: " << e.what() << std::endl;
         return false;
     }
 }
 
-int FaceRecognizer::predictFace(const cv::Mat& faceImage, double* confidence)
+// 使用原始帧+YuNet检测行训练
+// 关键：与识别时使用完全相同的特征提取方式
+// fr->alignCrop(originalFrame, faceRow) → fr->feature(alignedFace)
+bool FaceRecognizer::trainModelWithFrame(int label, const cv::Mat& originalFrame, const cv::Mat& faceRow)
 {
-    if (faceImage.empty()) {
-        if (confidence) *confidence = -1.0;
-        return -1;
+    if (!recognizerReady || originalFrame.empty() || faceRow.empty()) {
+        std::cerr << "[FaceRec] 错误：参数无效或识别器未初始化" << std::endl;
+        return false;
     }
-
-    if (employeeMap.empty()) {
-        if (confidence) *confidence = -1.0;
-        return -1;
-    }
-
+    
     try {
-        cv::Mat inputHist = computeHistogram(faceImage);
+        auto it = employeeMap.find(label);
+        std::string name = (it != employeeMap.end()) ? it->second.name : "";
         
-        int bestMatch = -1;
-        double minDistance = 9999.0;
+        // 使用与识别时完全相同的特征提取方式！
+        // alignCrop(原始帧, 检测行) → feature(对齐图)
+        cv::Mat feature = dnnRecognizer.extractFeature(originalFrame, faceRow);
         
-        for (const auto& pair : employeeMap) {
-            double distance = compareFaces(inputHist, pair.second.faceHist);
-            
-            if (distance < minDistance) {
-                minDistance = distance;
-                bestMatch = pair.first;
-            }
+        if (!feature.empty()) {
+            dnnRecognizer.registerEmployee(label, name, feature);
+            std::cout << "[FaceRec] ✅ 特征提取成功(alignCrop): ID=" << label 
+                      << ", 姓名=" << name << std::endl;
+        } else {
+            std::cerr << "[FaceRec] ⚠️ 无法为员工 " << label << " 提取特征" << std::endl;
+            return false;
         }
         
-        // 设置置信度（距离越小，置信度越高）
-        if (confidence) {
-            *confidence = minDistance * 100.0; // 转换为 0-100 的范围
-        }
-
-        // 阈值判断：如果距离太大（> 0.6），认为是不认识的人
-        if (minDistance > 0.6) {
-            if (confidence) *confidence = -1.0;
-            return -1;
-        }
-
-        return bestMatch;
+        saveModel(modelPath);
+        return true;
+        
     } catch (const cv::Exception& e) {
-        std::cerr << "Error predicting face: " << e.what() << std::endl;
+        std::cerr << "[FaceRec] ❌ 训练异常: " << e.what() << std::endl;
+        return false;
+    }
+}
+
+// 核心识别方法：传入原始图像 + YuNet检测行
+// 参考代码的做法：fr->alignCrop(img, faces.row(r), aligned_img)
+// 关键：直接传 YuNet 的原始检测行（包含5个关键点），让 SFace 自动对齐
+int FaceRecognizer::predictFace(const cv::Mat& originalImage, const cv::Mat& faceRow, double* confidence)
+{
+    if (originalImage.empty() || faceRow.empty()) {
         if (confidence) *confidence = -1.0;
         return -1;
     }
+
+    if (!recognizerReady) {
+        if (confidence) *confidence = -1.0;
+        return -1;
+    }
+
+    if (dnnRecognizer.getDatabaseSize() == 0) {
+        if (confidence) *confidence = -1.0;
+        return -1;
+    }
+
+    // 使用 SFace 内置的 recognize 方法
+    // 内部会调用 alignCrop(originalImage, faceRow) 利用关键点对齐
+    double sim = 0.0;
+    int matchId = dnnRecognizer.recognize(originalImage, faceRow, sim, 0.363);
+    
+    if (confidence) {
+        *confidence = sim * 100.0;  // 转换为0-100范围
+    }
+    
+    return matchId;
 }
 
 bool FaceRecognizer::saveModel(const std::string& path)
 {
     try {
         cv::FileStorage fs(path, cv::FileStorage::WRITE);
-        if (!fs.isOpened()) {
-            std::cerr << "Error: Could not open model file for writing: " << path << std::endl;
-            return false;
-        }
+        if (!fs.isOpened()) return false;
 
         fs << "numEmployees" << (int)employeeMap.size();
         
@@ -156,16 +167,13 @@ bool FaceRecognizer::saveModel(const std::string& path)
             fs << prefix + "_id" << pair.second.id;
             fs << prefix + "_name" << pair.second.name;
             fs << prefix + "_department" << pair.second.department;
-            fs << prefix + "_faceHist" << pair.second.faceHist;
             idx++;
         }
 
         fs.release();
-        
-        std::cout << "Model saved to " << path << std::endl;
         return true;
     } catch (const cv::Exception& e) {
-        std::cerr << "Error saving model: " << e.what() << std::endl;
+        std::cerr << "[FaceRec] ❌ 保存异常: " << e.what() << std::endl;
         return false;
     }
 }
@@ -174,10 +182,7 @@ bool FaceRecognizer::loadModel(const std::string& path)
 {
     try {
         cv::FileStorage fs(path, cv::FileStorage::READ);
-        if (!fs.isOpened()) {
-            std::cerr << "Warning: Could not load model from " << path << std::endl;
-            return false;
-        }
+        if (!fs.isOpened()) return false;
 
         int numEmployees;
         fs["numEmployees"] >> numEmployees;
@@ -191,17 +196,17 @@ bool FaceRecognizer::loadModel(const std::string& path)
             fs[prefix + "_id"] >> info.id;
             fs[prefix + "_name"] >> info.name;
             fs[prefix + "_department"] >> info.department;
-            fs[prefix + "_faceHist"] >> info.faceHist;
 
             employeeMap[info.id] = info;
         }
 
         fs.release();
         
-        std::cout << "Model loaded from " << path << " with " << employeeMap.size() << " employees" << std::endl;
+        std::cout << "[FaceRec] ✅ 已加载模型: " << path 
+                  << " (共 " << employeeMap.size() << " 名员工)" << std::endl;
         return true;
     } catch (const cv::Exception& e) {
-        std::cerr << "Error loading model: " << e.what() << std::endl;
+        std::cerr << "[FaceRec] ❌ 加载异常: " << e.what() << std::endl;
         return false;
     }
 }
@@ -213,8 +218,6 @@ void FaceRecognizer::addEmployee(int label, const std::string& name, const std::
     info.name = name;
     info.department = department;
     employeeMap[label] = info;
-    
-    std::cout << "Added employee: " << name << " (ID: " << label << ")" << std::endl;
 }
 
 EmployeeInfo FaceRecognizer::getEmployeeInfo(int label) const
@@ -223,7 +226,7 @@ EmployeeInfo FaceRecognizer::getEmployeeInfo(int label) const
     if (it != employeeMap.end()) {
         return it->second;
     }
-    return EmployeeInfo{-1, "", "", cv::Mat(), cv::Mat()};
+    return EmployeeInfo{-1, "", "", cv::Mat()};
 }
 
 std::vector<EmployeeInfo> FaceRecognizer::getAllEmployees() const
@@ -238,4 +241,5 @@ std::vector<EmployeeInfo> FaceRecognizer::getAllEmployees() const
 void FaceRecognizer::clearEmployees()
 {
     employeeMap.clear();
+    dnnRecognizer.clearDatabase();
 }

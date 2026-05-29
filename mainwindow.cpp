@@ -9,6 +9,20 @@
 #include <QCoreApplication>
 #include <QtSql/QtSql>
 
+namespace {
+QString findProjectRoot()
+{
+    QDir dir(QCoreApplication::applicationDirPath());
+    while (!dir.isRoot()) {
+        if (dir.exists("models")) {
+            return dir.absolutePath();
+        }
+        dir.cdUp();
+    }
+    return QCoreApplication::applicationDirPath();
+}
+}
+
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
     , ui(new Ui::MainWindow)
@@ -49,7 +63,7 @@ MainWindow::~MainWindow()
 
 bool MainWindow::initializeSystem()
 {
-    qDebug() << "Initializing system...";
+    qDebug() << "Initializing system with YuNet + SFace...";
     
     // 1. 初始化数据库
     if (!DatabaseManager::instance().initialize()) {
@@ -57,48 +71,97 @@ bool MainWindow::initializeSystem()
         return false;
     }
     
-    // 2. 加载人脸检测器（支持多个搜索路径）
-    QString cascadePath;
+    // 2. 定位模型文件目录
+    QString modelDir = findProjectRoot() + "/models";
     
-    // 搜索路径优先级：程序目录 > 当前目录 > OpenCV 默认安装路径
-    QStringList searchPaths = {
-        QCoreApplication::applicationDirPath() + "/haarcascade_frontalface_alt.xml",
-        "haarcascade_frontalface_alt.xml",
-        "/usr/share/opencv4/haarcascades/haarcascade_frontalface_alt.xml",
-        "/usr/share/opencv/haarcascades/haarcascade_frontalface_alt.xml",
-        "/usr/local/share/opencv4/haarcascades/haarcascade_frontalface_alt.xml"
-    };
+    QDir modelsDir(modelDir);
     
-    for (const auto& path : searchPaths) {
-        if (QFile::exists(path)) {
-            cascadePath = path;
-            qDebug() << "Found cascade file at:" << cascadePath;
-            break;
-        }
-    }
-    
-    if (!faceDetector.loadCascade(cascadePath.toStdString())) {
-        QMessageBox::warning(this, "警告", 
-            "无法加载人脸检测级联分类器文件\n" + cascadePath + 
-            "\n\n请确保 haarcascade_frontalface_alt.xml 文件存在于程序目录");
+    if (!modelsDir.exists()) {
+        qCritical() << "[SYSTEM] ❌ 错误：未找到 models 目录";
+        qCritical() << "[SYSTEM] 模型文件是系统的必需组件";
+        qCritical() << "[SYSTEM] 请确保以下文件存在于:" << modelDir;
+        qCritical() << "[SYSTEM]   - yunet.onnx (人脸检测)";
+        qCritical() << "[SYSTEM]   - face_recognizer_fast.onnx (SFace识别)";
+        
+        QMessageBox::critical(this, "致命错误", 
+            "❌ 无法找到模型文件目录！\n\n"
+            "系统需要 YuNet + SFace 模型才能运行。\n\n"
+            "请确保 models/ 目录包含:\n"
+            "• yunet.onnx (人脸检测)\n"
+            "• face_recognizer_fast.onnx (SFace识别)\n\n"
+            "模型目录: " + modelDir);
         return false;
     }
     
-    // 3. 加载或初始化人脸识别模型（使用可执行文件所在目录）
-    QString appDir = QCoreApplication::applicationDirPath();
-    QString modelPath = appDir + "/face_model.yml";
+    // 3. 初始化 YuNet 人脸检测器
+    QString yunetPath = modelDir + "/yunet.onnx";
+    if (!QFile::exists(yunetPath)) {
+        QMessageBox::critical(this, "致命错误",
+            "❌ 缺少 yunet.onnx 模型！\n\n"
+            "YuNet 是人脸检测的必需组件。\n\n"
+            "请从 OpenCV Zoo 下载:\n"
+            "https://github.com/opencv/opencv_zoo/tree/master/models/face_detection_yunet\n\n"
+            "放置到: " + yunetPath);
+        return false;
+    }
     
-    qDebug() << "[PATH] Model path set to:" << modelPath;
+    if (!faceDetector.loadModel(yunetPath.toStdString())) {
+        QMessageBox::critical(this, "致命错误",
+            "❌ YuNet 检测器初始化失败！\n\n"
+            "可能原因: 模型文件损坏");
+        return false;
+    }
     
-    if (QFile::exists(modelPath)) {
-        if (!faceRecognizer.loadModel(modelPath.toStdString())) {
+    qDebug() << "[SYSTEM] ✅ YuNet 人脸检测器初始化成功";
+    
+    // 4. 初始化 SFace 人脸识别器
+    QString sfacePath = modelDir + "/face_recognizer_fast.onnx";
+    if (!QFile::exists(sfacePath)) {
+        QMessageBox::critical(this, "致命错误",
+            "❌ 缺少 face_recognizer_fast.onnx (SFace) 模型！\n\n"
+            "SFace 是人脸识别的必需组件。\n\n"
+            "请从 OpenCV Zoo 下载:\n"
+            "https://github.com/opencv/opencv_zoo/tree/master/models/face_recognition_sface\n\n"
+            "放置到: " + sfacePath);
+        return false;
+    }
+    
+    if (!faceRecognizer.initializeRecognizer(sfacePath.toStdString())) {
+        QMessageBox::critical(this, "致命错误",
+            "❌ SFace 识别器初始化失败！\n\n"
+            "可能原因: 模型文件损坏");
+        return false;
+    }
+    
+    qDebug() << "[SYSTEM] ✅ SFace 人脸识别器初始化成功 (LFW: 99.60%)";
+    
+    QString projectRoot = findProjectRoot();
+    QString existingModelPath = projectRoot + "/face_model.yml";
+
+    qDebug() << "========== DATA PATHS ==========";
+    qDebug() << "[PATH] App dir     :" << QCoreApplication::applicationDirPath();
+    qDebug() << "[PATH] Project root:" << projectRoot;
+    qDebug() << "[PATH] Database    :" << projectRoot + "/attendance.db";
+    qDebug() << "[PATH] Faces dir   :" << projectRoot + "/faces";
+    qDebug() << "[PATH] Photos dir  :" << projectRoot + "/photos";
+    qDebug() << "[PATH] Model file  :" << existingModelPath;
+    qDebug() << "================================";
+    
+    if (QFile::exists(existingModelPath)) {
+        if (!faceRecognizer.loadModel(existingModelPath.toStdString())) {
             qWarning() << "Could not load existing model, starting fresh";
         } else {
-            qDebug() << "Loaded existing face recognition model";
+            qDebug() << "Loaded existing employee data";
         }
     }
     
-    qDebug() << "System initialized successfully";
+    // 标记检测器已就绪
+    faceRecognizer.initializeDetector(yunetPath.toStdString());
+    
+    // 设置识别模式显示文本
+    recognitionModeText = QString::fromUtf8("🧠 YuNet+SFace (99.6%)");
+    
+    qDebug() << "System initialized successfully with YuNet + SFace";
     
     return true;
 }
@@ -438,6 +501,7 @@ void MainWindow::closeCamera()
 
     currentEmployeeId = -1;
     lastConfidence = 0.0;
+    unrecognizedFrameCount = 0;
 
     updateStatusMessage("摄像头已关闭");
 }
@@ -457,9 +521,8 @@ void MainWindow::captureFrame()
         return;
     }
 
-    // 生成文件名（使用可执行文件所在目录作为基准）
-    QString appDir = QCoreApplication::applicationDirPath();
-    QString photosDir = appDir + "/photos";
+    QString projectRoot = findProjectRoot();
+    QString photosDir = projectRoot + "/photos";
     QDir().mkpath(photosDir);
     
     QString timestamp = QDateTime::currentDateTime().toString("yyyyMMdd_hhmmss");
@@ -512,26 +575,63 @@ cv::Mat MainWindow::processFrame(const cv::Mat& frame)
         return result;
     }
 
-    // 人脸检测
-    std::vector<cv::Rect> faces = faceDetector.detectFaces(result);
+    cv::Mat facesMat = faceDetector.detectFacesRaw(result);
 
-    for (const auto& face : faces) {
+    if (facesMat.empty()) {
+        unrecognizedFrameCount++;
+        if (unrecognizedFrameCount >= UNRECOGNIZED_THRESHOLD) {
+            currentEmployeeId = -1;
+            lastConfidence = 0.0;
+            checkInBtn->setEnabled(false);
+            checkOutBtn->setEnabled(false);
+        }
+        return result;
+    }
+
+    int bestLabel = -1;
+    double bestConfidence = 0.0;
+
+    for (int r = 0; r < facesMat.rows; ++r) {
+        int x = static_cast<int>(facesMat.at<float>(r, 0));
+        int y = static_cast<int>(facesMat.at<float>(r, 1));
+        int w = static_cast<int>(facesMat.at<float>(r, 2));
+        int h = static_cast<int>(facesMat.at<float>(r, 3));
+        
+        if (x < 0) x = 0;
+        if (y < 0) y = 0;
+        if (x + w > result.cols) w = result.cols - x;
+        if (y + h > result.rows) h = result.rows - y;
+        if (w <= 0 || h <= 0) continue;
+        
+        cv::Rect face(x, y, w, h);
+        
         double confidence = 0.0;
-        
-        // 提取人脸区域
-        cv::Mat faceROI = result(face);
-        
-        // 人脸识别
-        int label = faceRecognizer.predictFace(faceROI, &confidence);
+        int label = faceRecognizer.predictFace(result, facesMat.row(r), &confidence);
 
-        // 绘制人脸框和信息
         drawFaceInfo(result, face, label, confidence);
 
-        // 如果识别到有效员工且置信度足够高
-        if (label >= 0 && confidence < 80.0 && 
-            QDateTime::currentDateTime().msecsTo(lastRecognizedTime) < -RECOGNITION_COOLDOWN_MS) {
-            
-            onFaceDetected(label, confidence);
+        if (label >= 0 && confidence > bestConfidence) {
+            bestLabel = label;
+            bestConfidence = confidence;
+        }
+    }
+
+    if (bestLabel >= 0) {
+        currentEmployeeId = bestLabel;
+        lastConfidence = bestConfidence;
+        unrecognizedFrameCount = 0;
+        updateCheckButtonsState();
+        
+        if (QDateTime::currentDateTime().msecsTo(lastRecognizedTime) < -RECOGNITION_COOLDOWN_MS) {
+            onFaceDetected(bestLabel, bestConfidence);
+        }
+    } else {
+        unrecognizedFrameCount++;
+        if (unrecognizedFrameCount >= UNRECOGNIZED_THRESHOLD) {
+            currentEmployeeId = -1;
+            lastConfidence = 0.0;
+            checkInBtn->setEnabled(false);
+            checkOutBtn->setEnabled(false);
         }
     }
 
@@ -540,48 +640,31 @@ cv::Mat MainWindow::processFrame(const cv::Mat& frame)
 
 void MainWindow::drawFaceInfo(cv::Mat& frame, const cv::Rect& faceRect, int label, double confidence)
 {
-    // 获取员工信息
     EmployeeInfo info = faceRecognizer.getEmployeeInfo(label);
 
-    // 绘制人脸矩形框
     cv::Scalar boxColor;
     bool isRecognized = (label >= 0 && info.id >= 0);
 
     if (isRecognized) {
-        boxColor = cv::Scalar(39, 174, 96); // 绿色：识别成功
-        currentEmployeeId = label;
-        lastConfidence = confidence;
+        boxColor = cv::Scalar(39, 174, 96);
 
-        // 存储人脸信息用于后续中文渲染
         FaceDisplayInfo displayInfo;
         displayInfo.faceRect = faceRect;
-        displayInfo.name = info.name + " (" + std::to_string((int)(100-confidence)) + "%)";
+        displayInfo.name = info.name + " (" + std::to_string((int)confidence) + "%)";
         displayInfo.confidence = confidence;
         displayInfo.isRecognized = true;
         currentFaceInfos.push_back(displayInfo);
-        
-        // 更新签到/签退按钮状态
-        updateCheckButtonsState();
     } else {
-        boxColor = cv::Scalar(231, 76, 60); // 红色：未识别
+        boxColor = cv::Scalar(231, 76, 60);
 
-        currentEmployeeId = -1;
-        lastConfidence = -1.0;
-
-        // 存储未识别信息
         FaceDisplayInfo displayInfo;
         displayInfo.faceRect = faceRect;
         displayInfo.name = "未识别";
         displayInfo.confidence = -1.0;
         displayInfo.isRecognized = false;
         currentFaceInfos.push_back(displayInfo);
-        
-        // 未识别到有效人脸时禁用按钮
-        checkInBtn->setEnabled(false);
-        checkOutBtn->setEnabled(false);
     }
 
-    // 只绘制矩形框（不绘制文字，文字将在QImage上用Qt渲染）
     rectangle(frame, faceRect, boxColor, 2);
 }
 
@@ -682,18 +765,15 @@ void MainWindow::onFaceDetected(int employeeId, double confidence)
     
     updateStatusMessage(QString("检测到: %1 (%2%)\n部门: %3")
                        .arg(QString::fromStdString(info.name))
-                       .arg((int)(100-confidence))
+                       .arg((int)confidence)
                        .arg(QString::fromStdString(info.department)));
 
     lastRecognizedTime = QDateTime::currentDateTime();
 
-    // 根据当前模式决定是否自动触发
     if (currentCheckMode == CheckMode::Auto) {
-        // 自动模式：3秒后自动执行签到/签退
-        autoCheckInTimer->start(3000); // 3秒后自动打卡
+        autoCheckInTimer->start(3000);
         qDebug() << "[AUTO-MODE] Will auto check-in/out in 3 seconds...";
     }
-    // 手动模式：不启动定时器，等待用户点击按钮
 }
 
 void MainWindow::autoCheckIn()
@@ -708,17 +788,51 @@ void MainWindow::autoCheckIn()
 void MainWindow::checkInAttendance()
 {
     if (currentEmployeeId < 0) {
-        QMessageBox::warning(this, "警告", "未检测到有效的人脸信息！\n\n请确保人脸在摄像头范围内并正对镜头。");
+        QMessageBox::warning(this, "警告", 
+            "未检测到已注册的人脸信息！\n\n"
+            "请确保：\n"
+            "1. 人脸在摄像头范围内并正对镜头\n"
+            "2. 已完成人员注册");
+        qDebug() << "[CHECK-IN] ❌ 签到失败：未检测到已注册人脸";
         return;
     }
 
     EmployeeInfo info = faceRecognizer.getEmployeeInfo(currentEmployeeId);
+
+    bool hasUnrecognized = false;
+    int unrecognizedCount = 0;
+    for (const auto& faceInfo : currentFaceInfos) {
+        if (!faceInfo.isRecognized) {
+            hasUnrecognized = true;
+            unrecognizedCount++;
+        }
+    }
     
-    // 执行打卡操作
+    if (hasUnrecognized) {
+        qDebug() << "[CHECK-IN] ⚠️ 签到时检测到" << unrecognizedCount << "名未识别人员"
+                 << "- 已识别人员:" << QString::fromStdString(info.name) << "继续签到";
+        
+        QMessageBox::StandardButton reply = QMessageBox::question(
+            this, "检测到未识别人员",
+            QString("检测到已注册人员：%1（相似度：%2%）\n\n"
+                    "同时检测到 %3 名未识别人员在场。\n\n"
+                    "⚠️ 未识别人员不会影响您的签到。\n\n"
+                    "是否继续签到？")
+                .arg(QString::fromStdString(info.name))
+                .arg((int)lastConfidence)
+                .arg(unrecognizedCount),
+            QMessageBox::Yes | QMessageBox::No,
+            QMessageBox::Yes
+        );
+        
+        if (reply == QMessageBox::No) {
+            return;
+        }
+    }
+
     bool success = DatabaseManager::instance().checkIn(currentEmployeeId);
     
     if (success) {
-        // 显示成功消息
         QString message = QString(
             "✅ 打卡成功！\n\n"
             "姓名：%1\n"
@@ -733,36 +847,74 @@ void MainWindow::checkInAttendance()
         QMessageBox::information(this, "签到成功", message);
         updateStatusMessage(QString("%1 签到成功！").arg(QString::fromStdString(info.name)));
         
-        // 更新最近记录表格
+        qDebug() << "[CHECK-IN] ✅ 签到成功:" << QString::fromStdString(info.name)
+                 << "ID:" << currentEmployeeId
+                 << "相似度:" << lastConfidence << "%"
+                 << (hasUnrecognized ? "(有未识别人员在场)" : "");
+        
         updateRecentRecords();
         
-        // 重置识别状态，避免重复打卡
         currentEmployeeId = -1;
+        unrecognizedFrameCount = 0;
         lastRecognizedTime = QDateTime::currentDateTime().addSecs(-RECOGNITION_COOLDOWN_MS/1000-10);
         
-        // 更新按钮状态：签到后禁用签到按钮，启用签退按钮
         updateCheckButtonsState();
     } else {
         EmployeeInfo empInfo = faceRecognizer.getEmployeeInfo(currentEmployeeId);
         QMessageBox::warning(this, "签到失败", 
             QString("%1 今天已经打过卡了！\n\n每人每天只能签到一次。").arg(QString::fromStdString(empInfo.name)));
+        qDebug() << "[CHECK-IN] ❌ 重复签到:" << QString::fromStdString(empInfo.name);
     }
 }
 
 void MainWindow::checkOutAttendance()
 {
     if (currentEmployeeId < 0) {
-        QMessageBox::warning(this, "警告", "未检测到有效的人脸信息！\n\n请确保人脸在摄像头范围内并正对镜头。");
+        QMessageBox::warning(this, "警告", 
+            "未检测到已注册的人脸信息！\n\n"
+            "请确保：\n"
+            "1. 人脸在摄像头范围内并正对镜头\n"
+            "2. 已完成人员注册");
+        qDebug() << "[CHECK-OUT] ❌ 签退失败：未检测到已注册人脸";
         return;
     }
 
     EmployeeInfo info = faceRecognizer.getEmployeeInfo(currentEmployeeId);
+
+    bool hasUnrecognized = false;
+    int unrecognizedCount = 0;
+    for (const auto& faceInfo : currentFaceInfos) {
+        if (!faceInfo.isRecognized) {
+            hasUnrecognized = true;
+            unrecognizedCount++;
+        }
+    }
     
-    // 执行签退操作
+    if (hasUnrecognized) {
+        qDebug() << "[CHECK-OUT] ⚠️ 签退时检测到" << unrecognizedCount << "名未识别人员"
+                 << "- 已识别人员:" << QString::fromStdString(info.name) << "继续签退";
+        
+        QMessageBox::StandardButton reply = QMessageBox::question(
+            this, "检测到未识别人员",
+            QString("检测到已注册人员：%1（相似度：%2%）\n\n"
+                    "同时检测到 %3 名未识别人员在场。\n\n"
+                    "⚠️ 未识别人员不会影响您的签退。\n\n"
+                    "是否继续签退？")
+                .arg(QString::fromStdString(info.name))
+                .arg((int)lastConfidence)
+                .arg(unrecognizedCount),
+            QMessageBox::Yes | QMessageBox::No,
+            QMessageBox::Yes
+        );
+        
+        if (reply == QMessageBox::No) {
+            return;
+        }
+    }
+
     bool success = DatabaseManager::instance().checkOut(currentEmployeeId);
     
     if (success) {
-        // 显示成功消息
         QString message = QString(
             "🚪 签退成功！\n\n"
             "姓名：%1\n"
@@ -778,19 +930,22 @@ void MainWindow::checkOutAttendance()
         QMessageBox::information(this, "签退成功", message);
         updateStatusMessage(QString("%1 签退成功！下班愉快！").arg(QString::fromStdString(info.name)));
         
-        // 更新最近记录表格
+        qDebug() << "[CHECK-OUT] ✅ 签退成功:" << QString::fromStdString(info.name)
+                 << "ID:" << currentEmployeeId
+                 << (hasUnrecognized ? "(有未识别人员在场)" : "");
+        
         updateRecentRecords();
         
-        // 重置识别状态
         currentEmployeeId = -1;
+        unrecognizedFrameCount = 0;
         lastRecognizedTime = QDateTime::currentDateTime().addSecs(-RECOGNITION_COOLDOWN_MS/1000-10);
         
-        // 更新按钮状态：签退后两个按钮都禁用（今天已完成）
         updateCheckButtonsState();
     } else {
         EmployeeInfo empInfo = faceRecognizer.getEmployeeInfo(currentEmployeeId);
         QMessageBox::warning(this, "签退失败", 
             QString("%1 签退失败！\n\n可能原因：\n• 今天还没有签到记录\n• 今天已经签退过了").arg(QString::fromStdString(empInfo.name)));
+        qDebug() << "[CHECK-OUT] ❌ 签退失败:" << QString::fromStdString(empInfo.name);
     }
 }
 
@@ -906,6 +1061,25 @@ void MainWindow::initializeModeUI()
     
     // 将标签添加到状态栏
     statusBar()->addPermanentWidget(modeStatusLabel);
+    
+    // 创建识别模式标签（显示当前识别引擎）
+    QLabel *recognitionModeLabel = new QLabel(this);
+    recognitionModeLabel->setMinimumWidth(180);
+    recognitionModeLabel->setAlignment(Qt::AlignCenter);
+    recognitionModeLabel->setText(recognitionModeText);  // 显示 YuNet+SFace 引擎信息
+    recognitionModeLabel->setStyleSheet(
+        "QLabel {"
+        "   background-color: #27ae60;"  // 绿色背景（表示高精度模式）
+        "   color: white;"
+        "   padding: 4px 12px;"
+        "   border-radius: 4px;"
+        "   font-weight: bold;"
+        "   font-size: 11px;"
+        "}"
+    );
+    
+    // 添加到状态栏（在打卡模式标签之后）
+    statusBar()->addPermanentWidget(recognitionModeLabel);
     
     // 初始化显示为手动模式
     updateModeDisplay();

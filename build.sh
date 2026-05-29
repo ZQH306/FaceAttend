@@ -258,8 +258,30 @@ check_opencv() {
 clean_build() {
     echo ""
     echo -e "${YELLOW}[*] 清理旧的编译文件...${NC}"
+
+    if [ -d "build/faces" ] || [ -d "build/photos" ] || [ -f "build/attendance.db" ] || [ -f "build/face_model.yml" ]; then
+        echo -e "${CYAN}[*] 检测到 build/ 中存在旧版数据文件，正在迁移至项目根目录...${NC}"
+        
+        [ -f "build/attendance.db" ] && cp -nf "build/attendance.db" "./attendance.db" && echo -e "${GREEN}  ✓ 迁移 attendance.db${NC}"
+        [ -f "build/face_model.yml" ] && cp -nf "build/face_model.yml" "./face_model.yml" && echo -e "${GREEN}  ✓ 迁移 face_model.yml${NC}"
+        
+        if [ -d "build/faces" ] && [ "$(ls -A build/faces 2>/dev/null)" ]; then
+            mkdir -p faces
+            cp -rn build/faces/* ./faces/ 2>/dev/null
+            echo -e "${GREEN}  ✓ 迁移 faces/ 目录${NC}"
+        fi
+        
+        if [ -d "build/photos" ] && [ "$(ls -A build/photos 2>/dev/null)" ]; then
+            mkdir -p photos
+            cp -rn build/photos/* ./photos/ 2>/dev/null
+            echo -e "${GREEN}  ✓ 迁移 photos/ 目录${NC}"
+        fi
+        
+        echo -e "${GREEN}✓ 数据迁移完成${NC}"
+    fi
+
     rm -rf build/*
-    mkdir -p build faces photos
+    mkdir -p build
     echo -e "${GREEN}✓ 清理完成${NC}"
 }
 
@@ -348,7 +370,7 @@ show_result() {
     echo -e "${CYAN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     echo ""
     echo "  方式 1: 使用启动脚本（推荐）"
-    echo "  ${GREEN}./run.sh${NC}"
+    echo "  ./run.sh"
     echo ""
     echo "  方式 2: 手动运行"
     echo "  cd build && \\"
@@ -421,7 +443,7 @@ main() {
     check_opencv
     
     # 创建必要目录
-    mkdir -p faces photos build
+    mkdir -p build
     
     # 编译流程
     cmake_configure
